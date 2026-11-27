@@ -1547,6 +1547,23 @@ CASTLE_NODISCARD result parse(
 }
 
 /**
+ * @brief Parses an integer token with the same rules as `document::get_integer()`.
+ *
+ * Useful when keys themselves are numeric (for example UBX configuration key IDs) and must be
+ * converted while iterating `document::key(index)`.
+ *
+ * @tparam T Integral type excluding `bool`.
+ * @param text Token to parse; surrounding whitespace is ignored.
+ * @param output Receives the value on success; unchanged otherwise.
+ * @return `status::ok`, `status::parse_error` for malformed text, or `status::out_of_range`.
+ */
+template <typename T>
+CASTLE_NODISCARD detail::enable_integer_t<T> parse_integer(string_view text, T& output) CASTLE_NOEXCEPT
+{
+    return detail::parse_integer_value(detail::trim(text), output);
+}
+
+/**
  * @brief Serializes a document into INI text.
  *
  * @tparam OutputCapacity Output-string capacity.

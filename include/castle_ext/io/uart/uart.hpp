@@ -6,9 +6,13 @@
  * @brief Allocation-free Linux/POSIX UART configuration and byte-stream access.
  *
  * A UART owns one descriptor and applies a raw `termios` configuration after
- * opening its device node. The configuration is a POD-style structure with a
- * borrowed path; it has no dependency on the legacy helper's STL or exception
- * abstractions. Reads and writes expose partial byte counts and never spin.
+ * opening its device node. The `termios` structure is built from scratch on
+ * every open/configure, so no flag left behind by a previous user of the tty
+ * (stty, another daemon) changes the line behaviour; pending input and output
+ * are flushed right before the new settings are applied. The configuration is
+ * a POD-style structure with a borrowed path; it has no dependency on the
+ * legacy helper's STL or exception abstractions. Reads and writes expose
+ * partial byte counts and never spin.
  */
 #ifndef CASTLE_EXT_IO_UART_UART_HPP
 #define CASTLE_EXT_IO_UART_UART_HPP
@@ -25,6 +29,7 @@
     #include <fcntl.h>
     #include <sys/ioctl.h>
     #include <termios.h>
+    #include <time.h>
     #include <stdint.h>
 #endif
 
@@ -77,6 +82,8 @@ struct uart_config
     uint8_t min_read_bytes;
     uint8_t read_timeout_deciseconds;
     bool non_blocking;
+    bool ignore_errors;             /**< IGNPAR: drop bytes received with a framing or parity error. */
+    uint16_t settle_microseconds;   /**< Wait before the flush + apply (BSPs that need a quiet line). */
 
     CASTLE_CONSTEXPR explicit uart_config(
         CASTLE_CONST char* path = nullptr,
@@ -87,7 +94,9 @@ struct uart_config
         flow_control flow_value = flow_control::none,
         uint8_t min_bytes = 0U,
         uint8_t timeout_deciseconds = 0U,
-        bool use_non_blocking = false) CASTLE_NOEXCEPT
+        bool use_non_blocking = false,
+        bool discard_errors = false,
+        uint16_t settle_us = 0U) CASTLE_NOEXCEPT
         : device_path(path)
         , baud_rate(baud)
         , data(bits)
@@ -97,6 +106,8 @@ struct uart_config
         , min_read_bytes(min_bytes)
         , read_timeout_deciseconds(timeout_deciseconds)
         , non_blocking(use_non_blocking)
+        , ignore_errors(discard_errors)
+        , settle_microseconds(settle_us)
     {
     }
 };
@@ -618,18 +629,6 @@ private:
     static castle::status apply_config(int descriptor, uart_config const& config,
                                        int* system_error) CASTLE_NOEXCEPT
     {
-        termios options;
-        if (::tcgetattr(descriptor, &options) != 0)
-        {
-            // LCOV_EXCL_START
-            if (system_error != nullptr)
-            {
-                *system_error = errno;
-            }
-            // LCOV_EXCL_STOP
-            return castle::status::system_call_error;
-        }
-
         speed_t speed = 0;
         // LCOV_EXCL_START
         if (!detail::baud_to_native(config.baud_rate, speed))
@@ -642,17 +641,13 @@ private:
         }
         // LCOV_EXCL_STOP
 
-        options.c_iflag = 0;
-        options.c_oflag = 0;
-        options.c_lflag = 0;
-        options.c_cflag &= static_cast<tcflag_t>(~(CSIZE | PARENB | PARODD | CSTOPB));
-#ifdef CMSPAR
-        options.c_cflag &= static_cast<tcflag_t>(~CMSPAR);
-#endif
-#ifdef CRTSCTS
-        options.c_cflag &= static_cast<tcflag_t>(~CRTSCTS);
-#endif
-        options.c_cflag |= static_cast<tcflag_t>(CLOCAL | CREAD);
+        // From scratch: raw mode, no output processing, N_TTY, nothing inherited from tcgetattr().
+        termios options{};
+        options.c_cflag = static_cast<tcflag_t>(CLOCAL | CREAD);
+        if (config.ignore_errors)
+        {
+            options.c_iflag |= IGNPAR;
+        }
 
         switch (config.data)
         {
@@ -768,6 +763,16 @@ private:
             }
             return castle::status::system_call_error;
         }
+        if (config.settle_microseconds != 0U)
+        {
+            timespec delay{};
+            delay.tv_nsec = static_cast<long>(config.settle_microseconds) * 1000L;
+            while ((::nanosleep(&delay, &delay) != 0) && (errno == EINTR))
+            {
+            }
+        }
+        // Bytes received or queued under the previous settings are meaningless under the new ones.
+        static_cast<void>(::tcflush(descriptor, TCIOFLUSH));
         if (::tcsetattr(descriptor, TCSANOW, &options) != 0)
         {
             if (system_error != nullptr)

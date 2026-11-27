@@ -105,7 +105,7 @@ public:
      * @note Complexity is O(other.size()).
      */
     basic_string(CASTLE_CONST basic_string& other) CASTLE_NOEXCEPT
-        : size_(other.size_)
+        : size_(bounded(other.size_))
     {
         copy_chars(data_, other.data_, size_);
         data_[size_] = CharT();
@@ -121,7 +121,7 @@ public:
     {
         if (this != &other)
         {
-            size_ = other.size_;
+            size_ = bounded(other.size_);
             copy_chars(data_, other.data_, size_);
             data_[size_] = CharT();
         }
@@ -536,7 +536,7 @@ public:
      */
     view_type view() CASTLE_CONST CASTLE_NOEXCEPT
     {
-        return view_type(data_, size_);
+        return view_type(data_, bounded(size_));
     }
 
 private:
@@ -551,6 +551,16 @@ private:
         {
             dst[i] = src[i];
         }
+    }
+
+    /**
+     * @brief Restates the `size() <= N` invariant for the optimizer.
+     * @note `index_type` can represent values above `N`; without the clamp GCC's
+     *       -Wstringop-overflow assumes the full index range when copies are inlined.
+     */
+    static CASTLE_CONSTEXPR index_type bounded(index_type size) CASTLE_NOEXCEPT
+    {
+        return (size > N) ? static_cast<index_type>(N) : size;
     }
 
     CharT data_[N + 1U];
