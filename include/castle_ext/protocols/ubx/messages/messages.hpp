@@ -101,6 +101,7 @@
 #include "castle_ext/protocols/ubx/messages/rxm_rawx.hpp"
 #include "castle_ext/protocols/ubx/messages/rxm_rlm.hpp"
 #include "castle_ext/protocols/ubx/messages/rxm_rtcm.hpp"
+#include "castle_ext/protocols/ubx/messages/rxm_tm.hpp"
 
 // SEC (0x27)
 #include "castle_ext/protocols/ubx/messages/sec_crc.hpp"

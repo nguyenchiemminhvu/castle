@@ -141,10 +141,22 @@
     #endif
 #endif // !defined(CASTLE_USING_STD_INITIALIZER_LIST)
 
+/// @def CASTLE_USING_ZEPHYR
+/// @brief Reports whether the active target is Zephyr RTOS.
+#if !defined(CASTLE_USING_ZEPHYR)
+    #if defined(__ZEPHYR__)
+        #define CASTLE_USING_ZEPHYR 1
+    #else
+        #define CASTLE_USING_ZEPHYR 0
+    #endif
+#endif // !defined(CASTLE_USING_ZEPHYR)
+
 /// @def CASTLE_USING_POSIX_APIS
 /// @brief Reports whether POSIX APIs appear to be available on the target.
 #if !defined(CASTLE_USING_POSIX_APIS)
-    #if defined(__has_include)
+    #if CASTLE_USING_ZEPHYR
+        #define CASTLE_USING_POSIX_APIS 0
+    #elif defined(__has_include)
         #if __has_include(<unistd.h>)
             #include <unistd.h>
             #if defined(_POSIX_VERSION)
@@ -292,7 +304,9 @@
 /// @def CASTLE_USING_TIMEX
 /// @brief Reports whether the <sys/time.h> header is available for time-related functions.
 #if !defined(CASTLE_USING_TIMEX)
-    #if defined(__has_include)
+    #if CASTLE_USING_ZEPHYR
+        #define CASTLE_USING_TIMEX 0
+    #elif defined(__has_include)
         #if __has_include(<sys/time.h>)
             #define CASTLE_USING_TIMEX 1
         #else
@@ -306,7 +320,9 @@
 /// @def CASTLE_USING_PTHREAD
 /// @brief Reports whether POSIX threads appear to be available on the target.
 #if !defined(CASTLE_USING_PTHREAD)
-    #if defined(__has_include)
+    #if CASTLE_USING_ZEPHYR
+        #define CASTLE_USING_PTHREAD 0
+    #elif defined(__has_include)
         #if __has_include(<unistd.h>) && __has_include(<pthread.h>)
             #include <unistd.h>
             #if defined(_POSIX_THREADS) && (_POSIX_THREADS > 0)
@@ -317,6 +333,8 @@
         #else
             #define CASTLE_USING_PTHREAD 0
         #endif
+    #else
+        #define CASTLE_USING_PTHREAD 0
     #endif
 #endif // !defined(CASTLE_USING_PTHREAD)
 

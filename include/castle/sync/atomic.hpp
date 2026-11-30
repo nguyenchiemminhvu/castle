@@ -22,12 +22,16 @@
 #define CASTLE_SYNC_ATOMIC_HPP
 
 #include "castle/core/compiler.hpp"
+#include "castle/core/config.hpp"
 #include "castle/core/traits.hpp"
 #include "castle/sync/mutex.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#if CASTLE_USING_ZEPHYR
+    #include <zephyr/irq.h>
+#endif
 
 namespace castle
 {
@@ -63,17 +67,29 @@ struct atomic_traits
 template <bool IsAlwaysLockFree>
 CASTLE_CONSTEXPR bool atomic_traits<IsAlwaysLockFree>::is_always_lock_free;
 
+template <typename T, bool Integral = meta::is_integral<T>::value>
+struct has_native_lock_free_atomic : meta::false_type
+{
+};
+
+template <typename T>
+struct has_native_lock_free_atomic<T, true>
+    : meta::bool_constant<__atomic_always_lock_free(sizeof(T), 0)>
+{
+};
+
 }
 
 /**
  * @brief Atomic wrapper for integral types.
  *
  * @tparam T Stored integral type.
- * @tparam IntegralType Internal specialization selector.
+ * @tparam IntegralType Internal specialization selector (true when target provides lock-free RMW).
  *
- * @note This specialization uses compiler `__atomic` builtins directly.
+ * @note Uses compiler `__atomic` builtins when lock-free on the target; otherwise falls back to
+ *       Castle's deterministic critical-section specialization.
  */
-template <typename T, bool IntegralType = meta::is_integral<T>::value>
+template <typename T, bool IntegralType = detail::has_native_lock_free_atomic<T>::value>
 class atomic : public detail::atomic_traits<IntegralType>
 {
 public:
@@ -461,7 +477,7 @@ private:
  * @note Pointer arithmetic follows `std::atomic<T*>` semantics and scales by `sizeof(T)`.
  */
 template <typename T>
-class atomic<T*, false> : public detail::atomic_traits<true>
+class atomic<T*, false> : public detail::atomic_traits<__atomic_always_lock_free(sizeof(T*), 0)>
 {
 public:
     /** @brief Alias for the stored pointer type. */
@@ -765,14 +781,27 @@ public:
     using value_type = T;
 
     /** @brief Constructs the atomic with a value-initialized payload. */
-    atomic() : value_(T()) {}
+    CASTLE_CONSTEXPR atomic() CASTLE_NOEXCEPT
+#if CASTLE_USING_ZEPHYR
+        : value_(T())
+#else
+        : lock_(), value_(T())
+#endif
+    {
+    }
     /**
      * @brief Constructs the atomic with an initial value.
      *
      * @param v Initial stored value.
      */
-    atomic(T v) : value_(v) {}
-
+    CASTLE_CONSTEXPR atomic(T v) CASTLE_NOEXCEPT
+#if CASTLE_USING_ZEPHYR
+        : value_(v)
+#else
+        : lock_(), value_(v)
+#endif
+    {
+    }
     atomic(CASTLE_CONST atomic&) CASTLE_DELETE;
     atomic& operator=(CASTLE_CONST atomic&) CASTLE_DELETE;
 
@@ -782,7 +811,7 @@ public:
      * @param v Value to store.
      * @return The stored value.
      */
-    T operator=(T v)
+    T operator=(T v) CASTLE_NOEXCEPT
     {
         store(v);
         return v;
@@ -793,7 +822,7 @@ public:
      *
      * @return Current stored value.
      */
-    operator T() CASTLE_CONST
+    operator T() CASTLE_CONST CASTLE_NOEXCEPT
     {
         return load();
     }
@@ -803,67 +832,103 @@ public:
      *
      * @return Always `false` for the mutex-backed fallback.
      */
-    bool is_lock_free() CASTLE_CONST
+    bool is_lock_free() CASTLE_CONST CASTLE_NOEXCEPT
     {
         return false;
     }
 
     /**
-     * @brief Stores a value while holding the fallback mutex.
+     * @brief Stores a value while holding the fallback critical section.
      *
      * @param v Value to store.
      * @param order Ignored memory-order parameter retained for interface compatibility.
      */
-    void store(T v, memory_order  = memory_order_seq_cst)
+    void store(T v, memory_order = memory_order_seq_cst) CASTLE_NOEXCEPT
     {
-        lock_.lock();
+        scoped_section guard(*this);
         value_ = v;
-        lock_.unlock();
     }
 
     /**
-     * @brief Loads the current value while holding the fallback mutex.
+     * @brief Loads the current value while holding the fallback critical section.
      *
      * @param order Ignored memory-order parameter retained for interface compatibility.
      * @return Current stored value.
      */
-    T load(memory_order  = memory_order_seq_cst) CASTLE_CONST
+    T load(memory_order = memory_order_seq_cst) CASTLE_CONST CASTLE_NOEXCEPT
     {
-        lock_.lock();
+        scoped_section guard(*this);
         T result = value_;
-        lock_.unlock();
         return result;
     }
 
     /**
-     * @brief Replaces the stored value while holding the fallback mutex.
+     * @brief Replaces the stored value while holding the fallback critical section.
      *
      * @param v New value.
      * @param order Ignored memory-order parameter retained for interface compatibility.
      * @return Previous stored value.
      */
-    T exchange(T v, memory_order  = memory_order_seq_cst)
+    T exchange(T v, memory_order = memory_order_seq_cst) CASTLE_NOEXCEPT
     {
-        lock_.lock();
+        scoped_section guard(*this);
         T result = value_;
         value_   = v;
-        lock_.unlock();
         return result;
     }
 
+    template <typename U = T, meta::enable_if_t<meta::is_integral<U>::value, int> = 0>
+    T fetch_add(T v, memory_order = memory_order_seq_cst) CASTLE_NOEXCEPT
+    {
+        scoped_section guard(*this);
+        T prev = value_;
+        value_ = static_cast<T>(value_ + v);
+        return prev;
+    }
+
+    template <typename U = T, meta::enable_if_t<meta::is_integral<U>::value, int> = 0>
+    T fetch_sub(T v, memory_order = memory_order_seq_cst) CASTLE_NOEXCEPT
+    {
+        scoped_section guard(*this);
+        T prev = value_;
+        value_ = static_cast<T>(value_ - v);
+        return prev;
+    }
+
+    template <typename U = T, meta::enable_if_t<meta::is_integral<U>::value, int> = 0>
+    T fetch_and(T v, memory_order = memory_order_seq_cst) CASTLE_NOEXCEPT
+    {
+        scoped_section guard(*this);
+        T prev = value_;
+        value_ = static_cast<T>(value_ & v);
+        return prev;
+    }
+
+    template <typename U = T, meta::enable_if_t<meta::is_integral<U>::value, int> = 0>
+    T fetch_or(T v, memory_order = memory_order_seq_cst) CASTLE_NOEXCEPT
+    {
+        scoped_section guard(*this);
+        T prev = value_;
+        value_ = static_cast<T>(value_ | v);
+        return prev;
+    }
+
+    template <typename U = T, meta::enable_if_t<meta::is_integral<U>::value, int> = 0>
+    T fetch_xor(T v, memory_order = memory_order_seq_cst) CASTLE_NOEXCEPT
+    {
+        scoped_section guard(*this);
+        T prev = value_;
+        value_ = static_cast<T>(value_ ^ v);
+        return prev;
+    }
+
     /**
-     * @brief Performs a compare-and-exchange using bitwise comparison under the fallback mutex.
-     *
-     * @param expected Expected value; updated with the actual value on failure.
-     * @param desired Replacement value written on success.
-     * @param success Ignored memory-order parameter retained for interface compatibility.
-     * @param failure Ignored memory-order parameter retained for interface compatibility.
-     * @return `true` when the exchange succeeded; otherwise `false`.
+     * @brief Performs a compare-and-exchange using bitwise comparison under the fallback critical section.
      */
     bool compare_exchange_weak(T& expected, T desired,
-                               memory_order , memory_order )
+                               memory_order, memory_order) CASTLE_NOEXCEPT
     {
-        lock_.lock();
+        scoped_section guard(*this);
         bool ok = false;
         if (memcmp(&value_, &expected, sizeof(T)) == 0)
         {
@@ -875,27 +940,45 @@ public:
             expected = value_;
             ok = false;
         }
-        lock_.unlock();
         return ok;
     }
     bool compare_exchange_weak(T& expected, T desired,
-                               memory_order order = memory_order_seq_cst)
+                               memory_order order = memory_order_seq_cst) CASTLE_NOEXCEPT
     {
         return compare_exchange_weak(expected, desired, order, order);
     }
     bool compare_exchange_strong(T& expected, T desired,
-                                 memory_order success, memory_order failure)
+                                 memory_order success, memory_order failure) CASTLE_NOEXCEPT
     {
         return compare_exchange_weak(expected, desired, success, failure);
     }
     bool compare_exchange_strong(T& expected, T desired,
-                                 memory_order order = memory_order_seq_cst)
+                                 memory_order order = memory_order_seq_cst) CASTLE_NOEXCEPT
     {
         return compare_exchange_weak(expected, desired, order, order);
     }
-
 private:
+    struct scoped_section
+    {
+#if CASTLE_USING_ZEPHYR
+        explicit scoped_section(CASTLE_CONST atomic&) CASTLE_NOEXCEPT : key_(irq_lock()) {}
+        ~scoped_section() { irq_unlock(key_); }
+        unsigned int key_;
+#else
+        explicit scoped_section(CASTLE_CONST atomic& self) CASTLE_NOEXCEPT : lock_(self.lock_)
+        {
+            lock_.lock();
+        }
+        ~scoped_section() { lock_.unlock(); }
+        castle::mutex& lock_;
+#endif
+        scoped_section(CASTLE_CONST scoped_section&) CASTLE_DELETE;
+        scoped_section& operator=(CASTLE_CONST scoped_section&) CASTLE_DELETE;
+    };
+
+#if !CASTLE_USING_ZEPHYR
     CASTLE_MUTABLE castle::mutex lock_;
+#endif
     T                     value_;
 };
 

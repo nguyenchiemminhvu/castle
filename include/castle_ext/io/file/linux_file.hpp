@@ -5,7 +5,7 @@
  * @file linux_file.hpp
  * @brief Allocation-free RAII access to Linux/POSIX files and device nodes.
  *
- * `basic_file` is a small file facade over `fd::basic_fd`. Paths are borrowed
+ * `linux_file` is a small file facade over `fd::basic_fd`. Paths are borrowed
  * null-terminated strings; no strings, streams, filesystem objects or heap
  * storage are used. A file object owns its descriptor and is move-only.
  */
@@ -17,6 +17,7 @@
 #include "castle/core/types.hpp"
 #include "castle/core/status.hpp"
 #include "castle_ext/io/fd/descriptor.hpp"
+#include "castle_ext/io/file/types.hpp"
 
 #include <stdint.h>
 
@@ -35,67 +36,8 @@ namespace io
 namespace file
 {
 
-/** @brief File seek origin corresponding to the POSIX `lseek()` origins. */
-enum class seek_origin : unsigned char
-{
-    begin = 0U,
-    current,
-    end
-};
-
-/** @brief Fixed-size POSIX file-open configuration. */
-struct file_config
-{
-    CASTLE_CONST char* path;
-    bool readable;
-    bool writable;
-    bool create;
-    bool truncate;
-    bool append;
-    bool exclusive;
-    bool non_blocking;
-    unsigned int permissions;
-
-    CASTLE_CONSTEXPR explicit file_config(
-        CASTLE_CONST char* file_path = nullptr,
-        bool allow_read = true,
-        bool allow_write = false,
-        bool create_if_missing = false,
-        bool truncate_existing = false,
-        bool append_writes = false,
-        bool fail_if_exists = false,
-        bool use_non_blocking = false,
-        unsigned int create_permissions = 0666U) CASTLE_NOEXCEPT
-        : path(file_path)
-        , readable(allow_read)
-        , writable(allow_write)
-        , create(create_if_missing)
-        , truncate(truncate_existing)
-        , append(append_writes)
-        , exclusive(fail_if_exists)
-        , non_blocking(use_non_blocking)
-        , permissions(create_permissions)
-    {
-    }
-};
-
-/** @brief Validates file access flags without making a system call. */
-CASTLE_INLINE castle::status validate_config(file_config CASTLE_CONST& config) CASTLE_NOEXCEPT
-{
-    if (config.path == nullptr || config.path[0] == '\0' || (!config.readable && !config.writable))
-    {
-        return castle::status::invalid_argument;
-    }
-    if ((config.truncate || config.append || config.exclusive) && !config.writable)
-    {
-        return castle::status::invalid_config;
-    }
-    if (config.exclusive && !config.create) // LCOV_EXCL_BR_LINE
-    {
-        return castle::status::invalid_config;
-    }
-    return castle::status::ok;
-}
+/** @brief True when this build has POSIX file APIs enabled. */
+static CASTLE_CONSTEXPR bool linux_file_available = (CASTLE_USING_POSIX_APIS != 0);
 
 /**
  * @brief Move-only owner of a POSIX file or device-node descriptor.
@@ -104,18 +46,18 @@ CASTLE_INLINE castle::status validate_config(file_config CASTLE_CONST& config) C
  * count. Use `read_exact`/`write_all` when a complete transfer is required.
  * The class is not internally synchronized.
  */
-class basic_file
+class linux_file
 {
 public:
     using size_type = castle::size_type;
 
     /** @brief Constructs an unopened file. */
-    basic_file() CASTLE_DEFAULT;
+    linux_file() CASTLE_DEFAULT;
 
-    basic_file(basic_file CASTLE_CONST&) CASTLE_DELETE;
-    basic_file& operator=(basic_file CASTLE_CONST&) CASTLE_DELETE;
-    basic_file(basic_file&&) CASTLE_DEFAULT;
-    basic_file& operator=(basic_file&&) CASTLE_DEFAULT;
+    linux_file(linux_file CASTLE_CONST&) CASTLE_DELETE;
+    linux_file& operator=(linux_file CASTLE_CONST&) CASTLE_DELETE;
+    linux_file(linux_file&&) CASTLE_DEFAULT;
+    linux_file& operator=(linux_file&&) CASTLE_DEFAULT;
 
     /** @brief Opens this object using a validated file configuration. */
     castle::status open(file_config CASTLE_CONST& config, int* system_error = nullptr) CASTLE_NOEXCEPT
@@ -131,7 +73,7 @@ public:
             }
             return result;
         }
-        if (descriptor_.is_open())
+        if (is_open())
         {
             if (system_error != nullptr)
             {
@@ -206,7 +148,7 @@ public:
         config_ = config;
         return castle::status::ok;
 #else
-        (void)config;
+        static_cast<void>(config);
         if (system_error != nullptr)
         {
             *system_error = 0;
@@ -222,14 +164,19 @@ public:
     }
 
     /** @brief Returns whether the file descriptor is open. */
-    CASTLE_NODISCARD bool is_open() CASTLE_CONST CASTLE_NOEXCEPT { return descriptor_.is_open(); }
+    CASTLE_NODISCARD bool is_open() CASTLE_CONST CASTLE_NOEXCEPT
+    {
+        return descriptor_.is_open();
+    }
 
     /** @brief Returns the native descriptor, or -1 when closed. */
-    CASTLE_NODISCARD int native_handle() CASTLE_CONST CASTLE_NOEXCEPT { return descriptor_.native_handle(); }
+    CASTLE_NODISCARD int native_handle() CASTLE_CONST CASTLE_NOEXCEPT
+    {
+        return descriptor_.native_handle();
+    }
 
     /** @brief Returns the last successfully opened configuration. */
     CASTLE_NODISCARD file_config CASTLE_CONST& configuration() CASTLE_CONST CASTLE_NOEXCEPT { return config_; }
-
     /** @brief Reads up to `capacity` bytes. */
     castle::status read_some(void* buffer, size_type capacity, size_type& bytes_read,
                              int* system_error = nullptr) CASTLE_NOEXCEPT
@@ -408,7 +355,8 @@ public:
         return castle::status::ok;
         // LCOV_EXCL_STOP
 #else
-        (void)offset; (void)origin;
+        static_cast<void>(offset);
+        static_cast<void>(origin);
         if (system_error != nullptr)
         {
             *system_error = 0;
@@ -572,8 +520,6 @@ private:
     fd::basic_fd descriptor_;
     file_config config_;
 };
-
-using linux_file = basic_file;
 
 } // namespace file
 } // namespace io

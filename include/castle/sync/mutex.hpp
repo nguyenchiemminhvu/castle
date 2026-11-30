@@ -38,9 +38,13 @@
 #define CASTLE_SYNC_MUTEX_HPP
 
 #include "castle/core/compiler.hpp"
+#include "castle/core/config.hpp"
 #include "castle/sync/wait_policy.hpp"
 
 #include <stdint.h>
+#if CASTLE_USING_ZEPHYR && (__GCC_ATOMIC_CHAR_LOCK_FREE < 2)
+    #include <zephyr/kernel.h>
+#endif
 
 namespace castle
 {
@@ -72,9 +76,8 @@ public:
      * @warning The object must have static, automatic, or otherwise stable
      * storage for the full time it may be shared between execution contexts.
      */
-    basic_mutex() : flag_(0U)
+    CASTLE_CONSTEXPR basic_mutex() CASTLE_NOEXCEPT : flag_(0U)
     {
-        __sync_lock_release(&flag_);
     }
 
     /**
@@ -122,7 +125,7 @@ public:
      */
     void lock() CASTLE_NOEXCEPT
     {
-        while (__sync_lock_test_and_set(&flag_, 1U))
+        while (!try_lock())
         {
             WaitPolicy::wait();
         }
@@ -137,7 +140,18 @@ public:
      */
     CASTLE_NODISCARD bool try_lock() CASTLE_NOEXCEPT
     {
+#if CASTLE_USING_ZEPHYR && (__GCC_ATOMIC_CHAR_LOCK_FREE < 2)
+        CASTLE_CONST unsigned int key = irq_lock();
+        CASTLE_CONST bool acquired = (flag_ == 0U);
+        if (acquired)
+        {
+            flag_ = 1U;
+        }
+        irq_unlock(key);
+        return acquired;
+#else
         return (__sync_lock_test_and_set(&flag_, 1U) == 0U);
+#endif
     }
 
     /**
@@ -148,7 +162,13 @@ public:
      */
     void unlock() CASTLE_NOEXCEPT
     {
+#if CASTLE_USING_ZEPHYR && (__GCC_ATOMIC_CHAR_LOCK_FREE < 2)
+        CASTLE_CONST unsigned int key = irq_lock();
+        flag_ = 0U;
+        irq_unlock(key);
+#else
         __sync_lock_release(&flag_);
+#endif
     }
 
 private:

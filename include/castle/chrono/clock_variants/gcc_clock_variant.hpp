@@ -47,6 +47,9 @@
 #include <sys/timex.h> // already include <sys/time.h>
 extern "C" int clock_adjtime(clockid_t, struct timex*) CASTLE_NOEXCEPT;
 #endif
+#if CASTLE_USING_ZEPHYR
+#include <zephyr/kernel.h>
+#endif
 
 #define CASTLE_CHRONO_SYSTEM_CLOCK_VARIANT
 #define CASTLE_CHRONO_STEADY_CLOCK_VARIANT
@@ -181,6 +184,12 @@ public:
         // The backend must surface a valid POSIX realtime timestamp for Castle clocks to function.
         CASTLE_ASSERT(result == 0, CASTLE_ERROR_GENERIC("clock_gettime(CLOCK_REALTIME) failed")); // LCOV_EXCL_BR_LINE
         return ts;
+    #elif CASTLE_USING_ZEPHYR
+        timespec ts{};
+        CASTLE_CONST uint64_t ns = k_ticks_to_ns_floor64(static_cast<uint64_t>(k_uptime_ticks()));
+        ts.tv_sec = static_cast<time_t>(ns / 1000000000ULL);
+        ts.tv_nsec = static_cast<long>(ns % 1000000000ULL);
+        return ts;
     #else
         CASTLE_ASSERT_FAIL(CASTLE_ERROR_GENERIC("no system clock read backend is configured"));
         return timespec{};
@@ -200,6 +209,12 @@ public:
         int result = clock_gettime(CLOCK_MONOTONIC, &ts);
         // The backend must surface a valid POSIX monotonic timestamp for Castle clocks to function.
         CASTLE_ASSERT(result == 0, CASTLE_ERROR_GENERIC("clock_gettime(CLOCK_MONOTONIC) failed")); // LCOV_EXCL_BR_LINE
+        return ts;
+    #elif CASTLE_USING_ZEPHYR
+        timespec ts{};
+        CASTLE_CONST uint64_t ns = k_ticks_to_ns_floor64(static_cast<uint64_t>(k_uptime_ticks()));
+        ts.tv_sec = static_cast<time_t>(ns / 1000000000ULL);
+        ts.tv_nsec = static_cast<long>(ns % 1000000000ULL);
         return ts;
     #else
         CASTLE_ASSERT_FAIL(CASTLE_ERROR_GENERIC("no steady clock read backend is configured"));

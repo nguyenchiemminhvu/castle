@@ -22,9 +22,12 @@
 
 #include <stddef.h>
 
-#if CASTLE_USING_STD_NEW
+#if CASTLE_USING_STD_NEW && !(CASTLE_USING_ZEPHYR && defined(CONFIG_MINIMAL_LIBCPP))
     #include <new>
 #else
+    #if CASTLE_USING_STD_NEW
+        #include <new>
+    #endif
     /**
      * @brief Placement `new` returning the supplied storage address.
      * @param p Caller-provided storage.

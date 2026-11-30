@@ -5,7 +5,13 @@
 TEST(IoUmbrella, ExposesAllTransportAvailabilityFlags)
 {
     EXPECT_EQ(castle::io::fd::descriptor_available, castle::io::fd::posix_available);
+#if CASTLE_USING_ZEPHYR
+    EXPECT_EQ(castle::io::file::file_available, castle::io::file::zephyr_file_available);
+    EXPECT_EQ(castle::io::uart::uart_available, castle::io::uart::zephyr_uart_available);
+#else
+    EXPECT_EQ(castle::io::file::file_available, (CASTLE_USING_POSIX_APIS != 0));
     EXPECT_EQ(castle::io::uart::uart_available, (CASTLE_USING_POSIX_APIS != 0));
+#endif
 #if CASTLE_USING_POSIX_APIS && defined(__linux__)
     EXPECT_EQ(castle::io::spi::validate_config(castle::io::spi::spi_config("/dev/spidev0.0")),
               castle::status::ok);

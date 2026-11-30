@@ -143,6 +143,7 @@ CASTLE_EXT_UBX_DECODER_ALIAS(rxm_rawx_decoder,         protocols::ubx::messages:
 CASTLE_EXT_UBX_DECODER_ALIAS(rxm_rlm_long_decoder,     protocols::ubx::messages::rxm_rlm_long)
 CASTLE_EXT_UBX_DECODER_ALIAS(rxm_rlm_short_decoder,    protocols::ubx::messages::rxm_rlm_short)
 CASTLE_EXT_UBX_DECODER_ALIAS(rxm_rtcm_decoder,         protocols::ubx::messages::rxm_rtcm)
+CASTLE_EXT_UBX_DECODER_ALIAS(rxm_tm_decoder,           protocols::ubx::messages::rxm_tm<>)
 CASTLE_EXT_UBX_DECODER_ALIAS(sec_crc_decoder,          protocols::ubx::messages::sec_crc)
 CASTLE_EXT_UBX_DECODER_ALIAS(sec_sig_decoder,          protocols::ubx::messages::sec_sig)
 CASTLE_EXT_UBX_DECODER_ALIAS(sec_uniqid_decoder,       protocols::ubx::messages::sec_uniqid)
@@ -233,6 +234,7 @@ using default_decoder_registry =
         rxm_rlm_long_decoder<MaxSubscribers, StorageSize, StorageAlignment>,
         rxm_rlm_short_decoder<MaxSubscribers, StorageSize, StorageAlignment>,
         rxm_rtcm_decoder<MaxSubscribers, StorageSize, StorageAlignment>,
+        rxm_tm_decoder<MaxSubscribers, StorageSize, StorageAlignment>,
         sec_crc_decoder<MaxSubscribers, StorageSize, StorageAlignment>,
         sec_sig_decoder<MaxSubscribers, StorageSize, StorageAlignment>,
         sec_uniqid_decoder<MaxSubscribers, StorageSize, StorageAlignment>,

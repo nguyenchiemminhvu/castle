@@ -30,7 +30,7 @@ This design keeps the UBX API concise while allowing the same architecture to be
 | `raw_view_type` | Alias for `castle::protocols::ubx::message_view`, the validated zero-copy view consumed by UBX decoders. |
 | `message_decoder<Message, MaxSubscribers, StorageSize, StorageAlignment>` | UBX-bound alias of the generic `castle::parsers::message_decoder`. |
 | `decoder_registry<Decoders...>` | UBX-bound alias of the generic fixed-capacity `castle::parsers::decoder_registry`. |
-| `default_decoder_registry<MaxSubscribers, StorageSize, StorageAlignment>` | Pre-configured UBX decoder registry covering every built-in receiver output (73 decoders). |
+| `default_decoder_registry<MaxSubscribers, StorageSize, StorageAlignment>` | Pre-configured UBX decoder registry covering every built-in receiver output (74 decoders). |
 | `<name>_decoder<MaxSubscribers, StorageSize, StorageAlignment>` | One convenience alias per receiver output, e.g. `nav_pvt_decoder`, `nav_relposned_decoder`, `mon_rf_decoder`, `rxm_rawx_decoder`, `upd_sos_restored_decoder`. |
 | `dispatch_result` | Alias for the generic dispatch outcome containing `matched` and `decoded` counts. |
 | `attach(Parser&, Registry&)` | Connects a UBX parser's message callback to a UBX decoder registry with compile-time raw-view validation. |

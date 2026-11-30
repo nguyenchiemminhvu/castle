@@ -10,8 +10,8 @@ The I/O umbrella header collects CASTLE's POSIX descriptor owner and the file, U
 - [`fd/descriptor.md`](fd/descriptor.md)
 - [`fd/control.md`](fd/control.md)
 - [`fd/poll.md`](fd/poll.md)
-- [`file/linux_file.md`](file/linux_file.md)
-- [`uart/uart.md`](uart/uart.md)
+- [`file/file.md`](file/file.md) ([`types.md`](file/types.md), [`linux_file.md`](file/linux_file.md), [`zephyr_file.md`](file/zephyr_file.md))
+- [`uart/uart.md`](uart/uart.md) ([`types.md`](uart/types.md), [`linux_uart.md`](uart/linux_uart.md), [`zephyr_uart.md`](uart/zephyr_uart.md))
 - [`spi/spi.md`](spi/spi.md)
 - [`i2c/i2c.md`](i2c/i2c.md)
 - [`rpmsg/rpmsg.md`](rpmsg/rpmsg.md)
@@ -19,8 +19,8 @@ The I/O umbrella header collects CASTLE's POSIX descriptor owner and the file, U
 ## Public API
 This is an umbrella header and adds no runtime types or functions. It exposes:
 - `castle::io::fd` — POSIX descriptor control, ownership, byte I/O and `poll()` event dispatch.
-- `castle::io::file` — `basic_file` / `linux_file` for files and device nodes.
-- `castle::io::uart` — `basic_uart` / `uart` for termios-configured serial ports.
+- `castle::io::file` — `basic_file` umbrella selecting `linux_file` (POSIX) or `zephyr_file` (Zephyr `fs_file_t`) at compile time.
+- `castle::io::uart` — `uart.hpp` umbrella selecting `linux_uart` / `basic_uart` (POSIX termios) or `zephyr_uart` (Zephyr DMA/IRQ + `ring_buf`) at compile time.
 - `castle::io::spi` — `basic_spi` / `spi` for Linux spidev.
 - `castle::io::i2c` — `basic_i2c` / `i2c` for Linux i2c-dev.
 - `castle::io::rpmsg` — RPMsg device, endpoint, message, name service and backend contract. The OpenAMP backend is opt-in via `CASTLE_RPMSG_ENABLE_OPENAMP`; the mock backend is for host tests and samples.

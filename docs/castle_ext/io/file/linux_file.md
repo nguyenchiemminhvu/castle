@@ -1,7 +1,7 @@
 # Linux File
 
 ## Overview
-`basic_file` is a move-only, allocation-free owner for ordinary POSIX files and BSP-exposed device nodes. It provides bounded byte I/O plus seek, size, truncate and sync operations, while sharing descriptor lifetime and transfer behavior with CASTLE's FD module.
+`linux_file` is a move-only, allocation-free owner for ordinary POSIX files and BSP-exposed device nodes. It provides bounded byte I/O plus seek, size, truncate and sync operations, while sharing descriptor lifetime and transfer behavior with CASTLE's FD module. For portable code targeting both Embedded Linux and Zephyr RTOS, include [`file.md`](file.md) (`basic_file`).
 
 ## Header
 `#include "castle_ext/io/file/linux_file.hpp"`
@@ -11,6 +11,7 @@
 - `castle/core/compiler.hpp`
 - `castle/core/types.hpp`
 - `castle/core/status.hpp`
+- [`types.md`](types.md)
 - [`../fd/descriptor.md`](../fd/descriptor.md)
 
 ## Public API
@@ -19,7 +20,8 @@
 | `seek_origin` | Selects beginning, current position or end as the seek origin. |
 | `file_config` | Fixed-size path/access/create/truncate/append/non-blocking configuration. |
 | `validate_config(config)` | Checks path and access-flag consistency without a system call. |
-| `basic_file` / `linux_file` | Move-only owner exposing `open`, `close`, `native_handle`, `configuration`, `is_open`. |
+| `linux_file_available` | Compile-time POSIX file availability flag. |
+| `linux_file` | Move-only owner exposing `open`, `close`, `native_handle`, `configuration`, `is_open`. |
 | `read_some`, `read_exact` | Reads a partial or exact number of bytes, reporting actual bytes. |
 | `write_some`, `write_all` | Writes a partial or complete buffer, reporting actual bytes. |
 | `seek`, `tell`, `size` | Changes or queries the file position and current file size. |
@@ -32,7 +34,7 @@
 
 int main()
 {
-    castle::io::file::basic_file file;
+    castle::io::file::linux_file file;
     const castle::io::file::file_config cfg(
         "/tmp/castle_capture.bin", true, true, true, true);
     assert(file.open(cfg) == castle::status::ok);

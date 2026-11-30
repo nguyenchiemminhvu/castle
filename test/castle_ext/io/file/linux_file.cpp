@@ -11,6 +11,7 @@ namespace
 {
 
 using castle::io::file::file_config;
+using castle::io::file::linux_file;
 using castle::io::file::seek_origin;
 
 TEST(LinuxFile, ValidatesConfiguration)
@@ -29,7 +30,7 @@ TEST(LinuxFile, OpensReadsWritesSeeksAndTruncates)
 {
     const char* path = "/tmp/castle_linux_file_test.bin";
     (void)::unlink(path);
-    castle::io::file::basic_file file;
+    linux_file file;
     castle::size_type unopened_count = 99U;
     int64_t unopened_position = 0;
     const char unopened_byte = 'x';
@@ -82,7 +83,7 @@ TEST(LinuxFile, ReadOnlyAndWriteOnlyRestrictions)
 {
     const char* path = "/tmp/castle_linux_file_modes_test.bin";
     (void)::unlink(path);
-    castle::io::file::basic_file writer;
+    linux_file writer;
     ASSERT_EQ(writer.open(file_config(path, false, true, true, true)), castle::status::ok);
     castle::size_type count = 77U;
     const char value = 'a';
@@ -92,7 +93,7 @@ TEST(LinuxFile, ReadOnlyAndWriteOnlyRestrictions)
     EXPECT_EQ(count, 1U);
     EXPECT_EQ(writer.close(), castle::status::ok);
 
-    castle::io::file::basic_file reader;
+    linux_file reader;
     ASSERT_EQ(reader.open(file_config(path, true, false)), castle::status::ok);
     count = 77U;
     EXPECT_EQ(reader.write_all(&value, 1U, count), castle::status::invalid_state);
@@ -109,9 +110,9 @@ TEST(LinuxFile, ExclusiveCreateAndSystemErrors)
 {
     const char* path = "/tmp/castle_linux_file_exclusive_test.bin";
     (void)::unlink(path);
-    castle::io::file::basic_file first;
+    linux_file first;
     ASSERT_EQ(first.open(file_config(path, true, true, true, false, false, true)), castle::status::ok);
-    castle::io::file::basic_file second;
+    linux_file second;
     int system_error = 0;
     EXPECT_EQ(second.open(file_config(path, true, true, true, false, false, true), &system_error),
               castle::status::system_call_error);
@@ -119,7 +120,7 @@ TEST(LinuxFile, ExclusiveCreateAndSystemErrors)
     EXPECT_EQ(first.close(), castle::status::ok);
     (void)::unlink(path);
 
-    castle::io::file::basic_file missing;
+    linux_file missing;
     EXPECT_EQ(missing.open(file_config("/castle/missing/file", true, false), &system_error),
               castle::status::system_call_error);
     EXPECT_NE(system_error, 0);
@@ -129,7 +130,7 @@ TEST(LinuxFile, ExclusiveCreateAndSystemErrors)
 
 TEST(LinuxFile, PosixDisabledReturnsUnsupported)
 {
-    castle::io::file::basic_file file;
+    linux_file file;
     EXPECT_EQ(file.open(file_config("/tmp/file")), castle::status::unsupported);
 }
 

@@ -192,7 +192,7 @@ public:
      * @return `*this`.
      */
     template <typename... Args>
-    basic_string_builder& build(Args... args) CASTLE_NOEXCEPT
+    basic_string_builder& build(CASTLE_CONST Args&... args) CASTLE_NOEXCEPT
     {
         (append(args), ...);
         return *this;

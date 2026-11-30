@@ -1,7 +1,7 @@
 # UBX Message Umbrella
 
 ## Overview
-`messages.hpp` includes every UBX message model shipped with Castle: 80 headers covering the ACK, CFG, ESF, INF, MGA, MON, NAV, NAV2, RXM, SEC, TIM and UPD classes of the u-blox ZED-F9R interface description (UBX-19056845, protocol 33.20). Include it for convenience, or include single message headers for a smaller build.
+`messages.hpp` includes every UBX message model shipped with Castle: 81 headers covering the ACK, CFG, ESF, INF, MGA, MON, NAV, NAV2, RXM, SEC, TIM and UPD classes of the u-blox ZED-F9R interface description (UBX-19056845, protocol 33.20). Include it for convenience, or include single message headers for a smaller build.
 
 Every model follows the same shape:
 
@@ -89,6 +89,7 @@ Poll requests with an empty payload need no model: `encode_poll<Model>(buffer, c
 - [`castle_ext/protocols/ubx/messages/rxm_rawx.hpp`](rxm_rawx.md)
 - [`castle_ext/protocols/ubx/messages/rxm_rlm.hpp`](rxm_rlm.md)
 - [`castle_ext/protocols/ubx/messages/rxm_rtcm.hpp`](rxm_rtcm.md)
+- [`castle_ext/protocols/ubx/messages/rxm_tm.hpp`](rxm_tm.md)
 - [`castle_ext/protocols/ubx/messages/sec_crc.hpp`](sec_crc.md)
 - [`castle_ext/protocols/ubx/messages/sec_sig.hpp`](sec_sig.md)
 - [`castle_ext/protocols/ubx/messages/sec_uniqid.hpp`](sec_uniqid.md)
@@ -218,6 +219,7 @@ This header declares nothing itself. It exposes the following models, all in `ca
 | [`rxm_rawx.hpp`](rxm_rawx.md) | UBX-RXM-RAWX (0x02 0x15): multi-GNSS raw measurements. |
 | [`rxm_rlm.hpp`](rxm_rlm.md) | UBX-RXM-RLM (0x02 0x59): Galileo SAR Return Link Message reports. |
 | [`rxm_rtcm.hpp`](rxm_rtcm.md) | UBX-RXM-RTCM (0x02 0x32): RTCM input status. |
+| [`rxm_tm.hpp`](rxm_tm.md) | UBX-RXM-TM (0x02 0x74): time mark data, direct or wrapped in UBX-SEC-CRC (0x27 0x0B). |
 
 ### SEC (0x27)
 

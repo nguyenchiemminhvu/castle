@@ -45,9 +45,23 @@
 #include "castle/dsa/ring_buffer.hpp"
 #include "castle/callbacks/function.hpp"
 
-#if CASTLE_USING_PTHREAD
+#if CASTLE_USING_PTHREAD || CASTLE_USING_ZEPHYR
 
+#if CASTLE_USING_PTHREAD
 #include <pthread.h>
+#if defined(__linux__)
+#include "castle/events/detail/thread_stack_registry.hpp"
+#endif
+#elif CASTLE_USING_ZEPHYR
+#include <zephyr/kernel.h>
+#endif
+
+#if !defined(CASTLE_THREAD_POOL_STACK_SIZE)
+    #define CASTLE_THREAD_POOL_STACK_SIZE 4096U
+#endif
+#if !defined(CASTLE_THREAD_POOL_PRIORITY)
+    #define CASTLE_THREAD_POOL_PRIORITY 8
+#endif
 
 namespace castle
 {
@@ -55,25 +69,24 @@ namespace events
 {
 
 /**
- * @brief Bounded pthread-backed thread pool.
+ * @brief Bounded worker thread pool (POSIX pthreads or Zephyr kernel threads).
  *
  * @tparam ThreadCount Number of worker threads created during construction.
  * @tparam PendingTaskCount Number of task slots available for submitted work.
  * @tparam StorageSize Inline storage reserved for each submitted callable.
  * @tparam StorageAlignment Alignment of each task slot's inline storage.
- *
- * @note submit(), stop(), running(), queued(), and available() synchronize on
- * an internal pthread mutex.
+ * @tparam StackSize Worker stack size in bytes on RTOS targets (Zephyr).
  */
 template <size_type ThreadCount
         , size_type PendingTaskCount
         , size_type StorageSize = castle::inplace_storage_reserved
-        , size_type StorageAlignment = castle::inplace_alignment_default>
+        , size_type StorageAlignment = castle::inplace_alignment_default
+        , size_type StackSize = CASTLE_THREAD_POOL_STACK_SIZE>
 class thread_pool
 {
     static_assert(ThreadCount > 0U, "thread_pool thread count must be non-zero");
     static_assert(PendingTaskCount > 0U, "thread_pool task count must be non-zero");
-
+    static_assert(StackSize > 0U, "thread_pool stack size must be non-zero");
 public:
     /** @brief Type of task stored by the pool. */
     using task_type = castle::callbacks::function<void(), StorageSize, StorageAlignment>;
@@ -109,14 +122,7 @@ public:
 
         for (size_type i = 0U; i < ThreadCount; ++i)
         {
-            CASTLE_CONST int result = pthread_create(
-                &threads_[i],
-                nullptr,
-                &thread_pool::worker_entry,
-                this
-            );
-
-            if (result != 0)
+            if (!start_worker(i))
             {
                 shutdown_created_threads();
                 return;
@@ -163,14 +169,14 @@ public:
             return false;
         }
 
-        if (pthread_mutex_lock(&queue_mutex_) != 0)
+        if (!lock_mutex())
         {
             return false;
         }
 
         if (stop_requested_ || free_queue_.empty() || pending_queue_.full())
         {
-            pthread_mutex_unlock(&queue_mutex_);
+            unlock_mutex();
             return false;
         }
 
@@ -178,7 +184,7 @@ public:
 
         if (!free_queue_.pop(task_index))
         {
-            pthread_mutex_unlock(&queue_mutex_);
+            unlock_mutex();
             return false;
         }
 
@@ -188,15 +194,15 @@ public:
         {
             tasks_[task_index] = task_type();
             free_queue_.push(task_index);
-            pthread_mutex_unlock(&queue_mutex_);
+            unlock_mutex();
             return false;
         }
 
-        CASTLE_CONST int signal_result = pthread_cond_signal(&queue_condition_);
+        CASTLE_CONST bool signaled = signal_condition();
 
-        pthread_mutex_unlock(&queue_mutex_);
+        unlock_mutex();
 
-        return signal_result == 0;
+        return signaled;
     }
 
     /**
@@ -241,23 +247,21 @@ public:
             return true;
         }
 
-        if (pthread_mutex_lock(&queue_mutex_) != 0)
+        if (!lock_mutex())
         {
             return false;
         }
 
         stop_requested_ = true;
 
-        CASTLE_CONST int broadcast_result = pthread_cond_broadcast(&queue_condition_);
-        pthread_mutex_unlock(&queue_mutex_);
+        CASTLE_CONST bool broadcast_ok = broadcast_condition();
+        unlock_mutex();
 
-        bool join_ok = (broadcast_result == 0);
+        bool join_ok = broadcast_ok;
 
         for (size_type i = 0U; i < created_thread_count_; ++i)
         {
-            CASTLE_CONST int join_result = pthread_join(threads_[i], nullptr);
-
-            join_ok = join_ok && (join_result == 0);
+            join_ok = join_worker(i) && join_ok;
         }
 
         created_thread_count_ = 0U;
@@ -279,13 +283,13 @@ public:
             return false;
         }
 
-        if (pthread_mutex_lock(&queue_mutex_) != 0)
+        if (!lock_mutex())
         {
             return false;
         }
 
         CASTLE_CONST bool value = running_ && !stop_requested_;
-        pthread_mutex_unlock(&queue_mutex_);
+        unlock_mutex();
         return value;
     }
 
@@ -299,13 +303,13 @@ public:
      */
     CASTLE_NODISCARD size_type queued() CASTLE_CONST CASTLE_NOEXCEPT
     {
-        if (!mutex_initialized_ || pthread_mutex_lock(&queue_mutex_) != 0)
+        if (!mutex_initialized_ || !lock_mutex())
         {
             return 0U;
         }
 
         CASTLE_CONST size_type value = pending_queue_.size();
-        pthread_mutex_unlock(&queue_mutex_);
+        unlock_mutex();
         return value;
     }
 
@@ -320,13 +324,13 @@ public:
      */
     CASTLE_NODISCARD size_type available() CASTLE_CONST CASTLE_NOEXCEPT
     {
-        if (!mutex_initialized_ || pthread_mutex_lock(&queue_mutex_) != 0)
+        if (!mutex_initialized_ || !lock_mutex())
         {
             return 0U;
         }
 
         CASTLE_CONST size_type value = free_queue_.size();
-        pthread_mutex_unlock(&queue_mutex_);
+        unlock_mutex();
         return value;
     }
 
@@ -350,13 +354,120 @@ public:
         return PendingTaskCount;
     }
 
+    /**
+     * @brief Assigns numbered OS-visible names (`<prefix>0`, `<prefix>1`, ...) to worker threads.
+     * @param prefix Null-terminated name prefix.
+     */
+    void set_thread_names(CASTLE_CONST char* prefix) CASTLE_NOEXCEPT
+    {
+        if (prefix == nullptr)
+        {
+            return;
+        }
+        for (size_type idx = 0U; idx < created_thread_count_; ++idx)
+        {
+            char short_name[16U] = {};
+            size_type pos = 0U;
+            for (; (pos < 12U) && (prefix[pos] != '\0'); ++pos)
+            {
+                short_name[pos] = prefix[pos];
+            }
+            if (idx >= 10U)
+            {
+                short_name[pos++] = static_cast<char>('0' + ((idx / 10U) % 10U));
+            }
+            short_name[pos++] = static_cast<char>('0' + (idx % 10U));
+            short_name[pos] = '\0';
+#if CASTLE_USING_PTHREAD && defined(__linux__) && defined(_GNU_SOURCE)
+            static_cast<void>(pthread_setname_np(threads_[idx], short_name));
+#elif CASTLE_USING_ZEPHYR && defined(CONFIG_THREAD_NAME)
+            static_cast<void>(k_thread_name_set(&threads_[idx], short_name));
+#else
+            static_cast<void>(short_name);
+#endif
+        }
+    }
+
 private:
     /**
      * @brief Initialize the synchronization primitives (mutex and condition variable) used by the thread pool.
      * @return True if the synchronization primitives were successfully initialized, false otherwise.
      */
+    bool lock_mutex() CASTLE_CONST CASTLE_NOEXCEPT
+    {
+#if CASTLE_USING_PTHREAD
+        return pthread_mutex_lock(&queue_mutex_) == 0;
+#elif CASTLE_USING_ZEPHYR
+        return k_mutex_lock(&queue_mutex_, K_FOREVER) == 0;
+#endif
+    }
+
+    void unlock_mutex() CASTLE_CONST CASTLE_NOEXCEPT
+    {
+#if CASTLE_USING_PTHREAD
+        static_cast<void>(pthread_mutex_unlock(&queue_mutex_));
+#elif CASTLE_USING_ZEPHYR
+        static_cast<void>(k_mutex_unlock(&queue_mutex_));
+#endif
+    }
+
+    bool signal_condition() CASTLE_NOEXCEPT
+    {
+#if CASTLE_USING_PTHREAD
+        return pthread_cond_signal(&queue_condition_) == 0;
+#elif CASTLE_USING_ZEPHYR
+        return k_condvar_signal(&queue_condition_) == 0;
+#endif
+    }
+
+    bool broadcast_condition() CASTLE_NOEXCEPT
+    {
+#if CASTLE_USING_PTHREAD
+        return pthread_cond_broadcast(&queue_condition_) == 0;
+#elif CASTLE_USING_ZEPHYR
+        return k_condvar_broadcast(&queue_condition_) >= 0;
+#endif
+    }
+
+    bool wait_condition() CASTLE_NOEXCEPT
+    {
+#if CASTLE_USING_PTHREAD
+        return pthread_cond_wait(&queue_condition_, &queue_mutex_) == 0;
+#elif CASTLE_USING_ZEPHYR
+        return k_condvar_wait(&queue_condition_, &queue_mutex_, K_FOREVER) == 0;
+#endif
+    }
+
+    bool start_worker(size_type index) CASTLE_NOEXCEPT
+    {
+#if CASTLE_USING_PTHREAD
+        return pthread_create(&threads_[index], nullptr, &thread_pool::worker_entry, this) == 0;
+#elif CASTLE_USING_ZEPHYR
+        return k_thread_create(&threads_[index],
+                               stacks_[index],
+                               StackSize,
+                               &thread_pool::zephyr_worker_entry,
+                               this,
+                               nullptr,
+                               nullptr,
+                               CASTLE_THREAD_POOL_PRIORITY,
+                               0U,
+                               K_NO_WAIT) != nullptr;
+#endif
+    }
+
+    bool join_worker(size_type index) CASTLE_NOEXCEPT
+    {
+#if CASTLE_USING_PTHREAD
+        return pthread_join(threads_[index], nullptr) == 0;
+#elif CASTLE_USING_ZEPHYR
+        return k_thread_join(&threads_[index], K_FOREVER) == 0;
+#endif
+    }
+
     CASTLE_NODISCARD bool initialize_synchronization() CASTLE_NOEXCEPT
     {
+#if CASTLE_USING_PTHREAD
         if (pthread_mutex_init(&queue_mutex_, nullptr) != 0)
         {
             return false;
@@ -373,14 +484,25 @@ private:
 
         condition_initialized_ = true;
         return true;
+#elif CASTLE_USING_ZEPHYR
+        if (k_mutex_init(&queue_mutex_) != 0)
+        {
+            return false;
+        }
+        mutex_initialized_ = true;
+        if (k_condvar_init(&queue_condition_) != 0)
+        {
+            mutex_initialized_ = false;
+            return false;
+        }
+        condition_initialized_ = true;
+        return true;
+#endif
     }
 
-    /**
-     * @brief Destroy the synchronization primitives (mutex and condition variable) used by the thread pool.
-     * @note This function should be called when the thread pool is being shut down to ensure proper cleanup of synchronization resources.
-     */
     void destroy_synchronization() CASTLE_NOEXCEPT
     {
+#if CASTLE_USING_PTHREAD
         if (condition_initialized_)
         {
             pthread_cond_destroy(&queue_condition_);
@@ -392,12 +514,12 @@ private:
             pthread_mutex_destroy(&queue_mutex_);
             mutex_initialized_ = false;
         }
+#elif CASTLE_USING_ZEPHYR
+        condition_initialized_ = false;
+        mutex_initialized_ = false;
+#endif
     }
 
-    /**
-     * @brief Shut down all threads that have been created by the thread pool.
-     * @note This function should be called when the thread pool is being shut down to ensure all threads are properly terminated and resources are released.
-     */
     void shutdown_created_threads() CASTLE_NOEXCEPT
     {
         if (!mutex_initialized_ || created_thread_count_ == 0U)
@@ -405,16 +527,16 @@ private:
             return;
         }
 
-        if (pthread_mutex_lock(&queue_mutex_) == 0)
+        if (lock_mutex())
         {
             stop_requested_ = true;
-            pthread_cond_broadcast(&queue_condition_);
-            pthread_mutex_unlock(&queue_mutex_);
+            static_cast<void>(broadcast_condition());
+            unlock_mutex();
         }
 
         for (size_type i = 0U; i < created_thread_count_; ++i)
         {
-            pthread_join(threads_[i], nullptr);
+            static_cast<void>(join_worker(i));
         }
 
         created_thread_count_ = 0U;
@@ -423,51 +545,53 @@ private:
         destroy_synchronization();
     }
 
-    /**
-     * @brief Entry point for worker threads in the thread pool.
-     * @note This function is intended to be used internally by the thread pool and should not be called directly.
-     */
+#if CASTLE_USING_PTHREAD
     static void* worker_entry(void* arg) CASTLE_NOEXCEPT
     {
+#if defined(__linux__)
+        detail::scoped_thread_stack_guard stack_guard{};
+#endif
         thread_pool* pool = static_cast<thread_pool*>(arg);
         pool->worker_loop();
         return nullptr;
     }
+#elif CASTLE_USING_ZEPHYR
+    static void zephyr_worker_entry(void* arg1, void* arg2, void* arg3) CASTLE_NOEXCEPT
+    {
+        static_cast<void>(arg2);
+        static_cast<void>(arg3);
+        thread_pool* pool = static_cast<thread_pool*>(arg1);
+        pool->worker_loop();
+    }
+#endif
 
-    /**
-     * @brief Main loop executed by worker threads to process tasks from the thread pool's queue.
-     * @note This function is intended to be used internally by the thread pool and should not be called directly.
-     */
     void worker_loop() CASTLE_NOEXCEPT
     {
         while (true)
         {
-            if (pthread_mutex_lock(&queue_mutex_) != 0)
+            if (!lock_mutex())
             {
                 return;
             }
 
             while (pending_queue_.empty() && !stop_requested_)
             {
-                CASTLE_CONST int wait_result =
-                pthread_cond_wait(&queue_condition_, &queue_mutex_);
-
-                if (wait_result != 0)
+                if (!wait_condition())
                 {
-                    pthread_mutex_unlock(&queue_mutex_);
+                    unlock_mutex();
                     return;
                 }
             }
 
             if (stop_requested_)
             {
-                pthread_mutex_unlock(&queue_mutex_);
+                unlock_mutex();
                 return;
             }
 
             if (pending_queue_.empty())
             {
-                pthread_mutex_unlock(&queue_mutex_);
+                unlock_mutex();
                 return;
             }
 
@@ -480,7 +604,7 @@ private:
             // bounded only by pending tasks, not by tasks currently executing.
             free_queue_.push(task_index);
 
-            pthread_mutex_unlock(&queue_mutex_);
+            unlock_mutex();
 
             // Run outside the mutex so one task cannot block queue progress.
             task();
@@ -493,12 +617,22 @@ private:
     /** @brief Compact storage type for the created worker thread count. */
     using thread_count_type = meta::smallest_uint_t<ThreadCount>;
 
+#if CASTLE_USING_PTHREAD
     pthread_t threads_[ThreadCount];
+#elif CASTLE_USING_ZEPHYR
+    struct k_thread threads_[ThreadCount]{};
+    alignas(Z_KERNEL_STACK_OBJ_ALIGN) struct z_thread_stack_element stacks_[ThreadCount][K_KERNEL_STACK_LEN(StackSize)]{};
+#endif
     task_type tasks_[PendingTaskCount];
     castle::dsa::ring_buffer<index_type, PendingTaskCount> pending_queue_;
     castle::dsa::ring_buffer<index_type, PendingTaskCount> free_queue_;
+#if CASTLE_USING_PTHREAD
     CASTLE_MUTABLE pthread_mutex_t queue_mutex_;
     pthread_cond_t queue_condition_;
+#elif CASTLE_USING_ZEPHYR
+    CASTLE_MUTABLE struct k_mutex queue_mutex_{};
+    struct k_condvar queue_condition_{};
+#endif
     thread_count_type created_thread_count_;
 
     bool running_;
@@ -512,7 +646,7 @@ private:
 
 #else
 
-#error "castle::thread_pool requires CASTLE_USING_PTHREAD."
+#error "castle::thread_pool requires CASTLE_USING_PTHREAD or CASTLE_USING_ZEPHYR."
 
-#endif // CASTLE_USING_PTHREAD
+#endif // CASTLE_USING_PTHREAD || CASTLE_USING_ZEPHYR
 #endif // CASTLE_EVENTS_THREAD_POOL_HPP

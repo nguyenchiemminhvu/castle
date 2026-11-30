@@ -51,10 +51,24 @@
 #include "castle/utility/tuple.hpp"
 #include "castle/callbacks/function.hpp"
 
-#if CASTLE_USING_PTHREAD
+#if CASTLE_USING_PTHREAD || CASTLE_USING_ZEPHYR
 
 #include <errno.h>
+#if CASTLE_USING_PTHREAD
 #include <pthread.h>
+#if defined(__linux__)
+#include "castle/events/detail/thread_stack_registry.hpp"
+#endif
+#elif CASTLE_USING_ZEPHYR
+#include <zephyr/kernel.h>
+#endif
+
+#if !defined(CASTLE_EVENT_HANDLER_STACK_SIZE)
+    #define CASTLE_EVENT_HANDLER_STACK_SIZE 4096U
+#endif
+#if !defined(CASTLE_EVENT_HANDLER_PRIORITY)
+    #define CASTLE_EVENT_HANDLER_PRIORITY 7
+#endif
 
 namespace castle
 {
@@ -62,21 +76,24 @@ namespace events
 {
 
 /**
- * @brief Fixed-capacity asynchronous event handler that owns one worker pthread.
+ * @brief Fixed-capacity asynchronous event handler that owns one worker thread.
  * @tparam MaxEventCount Maximum number of events that may be pending or executing.
  * @tparam StorageSize Inline storage size reserved for each bound callback.
  * @tparam StorageAlignment Alignment of the inline callback storage.
+ * @tparam StackSize Worker stack size in bytes on RTOS targets (Zephyr).
  * @note Immediate, delayed, and repeated events all consume from the same fixed slot pool.
- * @warning This class requires `CASTLE_USING_PTHREAD` and uses POSIX synchronization primitives.
  */
 template <
     size_type MaxEventCount,
     size_type StorageSize = castle::inplace_storage_reserved,
-    size_type StorageAlignment = castle::inplace_alignment_default>
+    size_type StorageAlignment = castle::inplace_alignment_default,
+    size_type StackSize = CASTLE_EVENT_HANDLER_STACK_SIZE>
 class event_handler
 {
     static_assert(MaxEventCount > 0U,
                   "event_handler MaxEventCount must be greater than zero");
+    static_assert(StackSize > 0U,
+                  "event_handler StackSize must be greater than zero");
 
 public:
     /**
@@ -265,9 +282,7 @@ public:
         // Publish the running flag before thread creation to avoid a startup race.
         running_ = true;
 
-        CASTLE_CONST int create_result = pthread_create(&thread_, nullptr, &event_handler::thread_entry, this);
-
-        if (create_result != 0)
+        if (!start_thread())
         {
             running_ = false;
             destroy_synchronization();
@@ -342,19 +357,46 @@ public:
     }
 
     /**
+     * @brief Assigns an OS-visible name to the worker thread (truncated to 15 characters on Linux).
+     * @param name Null-terminated thread name.
+     */
+    void set_thread_name(CASTLE_CONST char* name) CASTLE_NOEXCEPT
+    {
+        if ((name == nullptr) || !thread_created_)
+        {
+            return;
+        }
+        char short_name[16U] = {};
+        for (size_type i = 0U; (i < 15U) && (name[i] != '\0'); ++i)
+        {
+            short_name[i] = name[i];
+        }
+#if CASTLE_USING_PTHREAD && defined(__linux__) && defined(_GNU_SOURCE)
+        static_cast<void>(pthread_setname_np(thread_, short_name));
+#elif CASTLE_USING_ZEPHYR && defined(CONFIG_THREAD_NAME)
+        if (thread_id_ != nullptr)
+        {
+            static_cast<void>(k_thread_name_set(thread_id_, short_name));
+        }
+#else
+        static_cast<void>(short_name);
+#endif
+    }
+
+    /**
      * @brief Reports whether the handler is currently marked as running.
      * @return `true` while the worker loop is active; otherwise `false`.
      * @note Returns `false` when the state cannot be queried because synchronization is unavailable.
      */
     bool running() CASTLE_CONST CASTLE_NOEXCEPT
     {
-        if (!mutex_initialized_ || pthread_mutex_lock(&mutex_) != 0)
+        if (!mutex_initialized_ || !lock_mutex())
         {
             return false;
         }
 
         CASTLE_CONST bool result = running_;
-        pthread_mutex_unlock(&mutex_);
+        unlock_mutex();
         return result;
     }
 
@@ -364,13 +406,13 @@ public:
      */
     size_type pending() CASTLE_CONST CASTLE_NOEXCEPT
     {
-        if (!mutex_initialized_ || pthread_mutex_lock(&mutex_) != 0)
+        if (!mutex_initialized_ || !lock_mutex())
         {
             return 0U;
         }
 
         CASTLE_CONST size_type result = scheduled_queue_.size();
-        pthread_mutex_unlock(&mutex_);
+        unlock_mutex();
         return result;
     }
 
@@ -380,13 +422,13 @@ public:
      */
     size_type available() CASTLE_CONST CASTLE_NOEXCEPT
     {
-        if (!mutex_initialized_ || pthread_mutex_lock(&mutex_) != 0)
+        if (!mutex_initialized_ || !lock_mutex())
         {
             return 0U;
         }
 
         CASTLE_CONST size_type result = free_queue_.size();
-        pthread_mutex_unlock(&mutex_);
+        unlock_mutex();
         return result;
     }
 
@@ -739,14 +781,14 @@ public:
             return status_type::ok;
         }
 
-        if (pthread_mutex_lock(&mutex_) != 0)
+        if (!lock_mutex())
         {
             return status_type::system_call_error;
         }
 
         if (!thread_created_)
         {
-            pthread_mutex_unlock(&mutex_);
+            unlock_mutex();
             initialized_ = false;
             destroy_synchronization();
             return status_type::ok;
@@ -756,27 +798,27 @@ public:
         scheduled_queue_.clear();
 
         // Join before releasing slot storage so an in-flight callback cannot access destroyed state.
-        CASTLE_CONST int broadcast_result = pthread_cond_broadcast(&condition_);
-        pthread_mutex_unlock(&mutex_);
+        CASTLE_CONST bool broadcast_ok = broadcast_condition();
+        unlock_mutex();
 
-        if (pthread_equal(pthread_self(), thread_) != 0)
+        if (is_current_thread())
         {
             return status_type::system_call_error;
         }
 
-        CASTLE_CONST int join_result = pthread_join(thread_, nullptr);
+        CASTLE_CONST bool join_ok = join_thread();
 
-        if (pthread_mutex_lock(&mutex_) == 0)
+        if (lock_mutex())
         {
             release_all_slots_locked();
-            pthread_mutex_unlock(&mutex_);
+            unlock_mutex();
         }
 
         thread_created_ = false;
         initialized_ = false;
         destroy_synchronization();
 
-        return (broadcast_result == 0 && join_result == 0)
+        return (broadcast_ok && join_ok)
                ? status_type::ok
                : status_type::system_call_error;
     }
@@ -818,6 +860,7 @@ private:
         return result;
     }
 
+#if CASTLE_USING_PTHREAD
     static bool to_timespec(
         CASTLE_CONST time_point& value,
         struct timespec& out) CASTLE_NOEXCEPT
@@ -856,9 +899,116 @@ private:
 
         return false;
     }
+#endif
+
+    bool lock_mutex() CASTLE_CONST CASTLE_NOEXCEPT
+    {
+#if CASTLE_USING_PTHREAD
+        return pthread_mutex_lock(&mutex_) == 0;
+#elif CASTLE_USING_ZEPHYR
+        return k_mutex_lock(&mutex_, K_FOREVER) == 0;
+#endif
+    }
+
+    void unlock_mutex() CASTLE_CONST CASTLE_NOEXCEPT
+    {
+#if CASTLE_USING_PTHREAD
+        static_cast<void>(pthread_mutex_unlock(&mutex_));
+#elif CASTLE_USING_ZEPHYR
+        static_cast<void>(k_mutex_unlock(&mutex_));
+#endif
+    }
+
+    bool signal_condition() CASTLE_NOEXCEPT
+    {
+#if CASTLE_USING_PTHREAD
+        return pthread_cond_signal(&condition_) == 0;
+#elif CASTLE_USING_ZEPHYR
+        return k_condvar_signal(&condition_) == 0;
+#endif
+    }
+
+    bool broadcast_condition() CASTLE_NOEXCEPT
+    {
+#if CASTLE_USING_PTHREAD
+        return pthread_cond_broadcast(&condition_) == 0;
+#elif CASTLE_USING_ZEPHYR
+        return k_condvar_broadcast(&condition_) >= 0;
+#endif
+    }
+
+    bool wait_condition() CASTLE_NOEXCEPT
+    {
+#if CASTLE_USING_PTHREAD
+        return pthread_cond_wait(&condition_, &mutex_) == 0;
+#elif CASTLE_USING_ZEPHYR
+        return k_condvar_wait(&condition_, &mutex_, K_FOREVER) == 0;
+#endif
+    }
+
+    bool wait_condition_until(CASTLE_CONST time_point& due, CASTLE_CONST time_point& now_value) CASTLE_NOEXCEPT
+    {
+#if CASTLE_USING_PTHREAD
+        static_cast<void>(now_value);
+        struct timespec timeout;
+        if (!to_timespec(due, timeout))
+        {
+            return false;
+        }
+        CASTLE_CONST int wait_result = pthread_cond_timedwait(&condition_, &mutex_, &timeout);
+        return (wait_result == 0) || (wait_result == ETIMEDOUT);
+#elif CASTLE_USING_ZEPHYR
+        CASTLE_CONST auto remaining_ns =
+            castle::chrono::duration_cast<nanoseconds>(due - now_value).count();
+        if (remaining_ns <= 0)
+        {
+            return true;
+        }
+        CASTLE_CONST int wait_result = k_condvar_wait(&condition_, &mutex_, K_NSEC(remaining_ns));
+        return (wait_result == 0) || (wait_result == -EAGAIN);
+#endif
+    }
+
+    bool start_thread() CASTLE_NOEXCEPT
+    {
+#if CASTLE_USING_PTHREAD
+        return pthread_create(&thread_, nullptr, &event_handler::thread_entry, this) == 0;
+#elif CASTLE_USING_ZEPHYR
+        thread_id_ = k_thread_create(&thread_,
+                                     stack_,
+                                     StackSize,
+                                     &event_handler::zephyr_thread_entry,
+                                     this,
+                                     nullptr,
+                                     nullptr,
+                                     CASTLE_EVENT_HANDLER_PRIORITY,
+                                     0U,
+                                     K_NO_WAIT);
+        return thread_id_ != nullptr;
+#endif
+    }
+
+    bool is_current_thread() CASTLE_CONST CASTLE_NOEXCEPT
+    {
+#if CASTLE_USING_PTHREAD
+        return pthread_equal(pthread_self(), thread_) != 0;
+#elif CASTLE_USING_ZEPHYR
+        return k_current_get() == thread_id_;
+#endif
+    }
+
+    bool join_thread() CASTLE_NOEXCEPT
+    {
+#if CASTLE_USING_PTHREAD
+        return pthread_join(thread_, nullptr) == 0;
+#elif CASTLE_USING_ZEPHYR
+        return k_thread_join(&thread_, K_FOREVER) == 0;
+#endif
+    }
 
     bool initialize_synchronization() CASTLE_NOEXCEPT
     {
+#if CASTLE_USING_PTHREAD
         if (pthread_mutex_init(&mutex_, nullptr) != 0)
         {
             return false;
@@ -887,10 +1037,25 @@ private:
         pthread_condattr_destroy(&attributes);
         condition_initialized_ = true;
         return true;
+#elif CASTLE_USING_ZEPHYR
+        if (k_mutex_init(&mutex_) != 0)
+        {
+            return false;
+        }
+        mutex_initialized_ = true;
+        if (k_condvar_init(&condition_) != 0)
+        {
+            mutex_initialized_ = false;
+            return false;
+        }
+        condition_initialized_ = true;
+        return true;
+#endif
     }
 
     void destroy_synchronization() CASTLE_NOEXCEPT
     {
+#if CASTLE_USING_PTHREAD
         if (condition_initialized_)
         {
             pthread_cond_destroy(&condition_);
@@ -902,6 +1067,10 @@ private:
             pthread_mutex_destroy(&mutex_);
             mutex_initialized_ = false;
         }
+#elif CASTLE_USING_ZEPHYR
+        condition_initialized_ = false;
+        mutex_initialized_ = false;
+#endif
     }
 
     void initialize_free_slots() CASTLE_NOEXCEPT
@@ -950,21 +1119,21 @@ private:
             return status_type::not_configured;
         }
 
-        if (pthread_mutex_lock(&mutex_) != 0)
+        if (!lock_mutex())
         {
             return status_type::system_call_error;
         }
 
         if (!running_ || free_queue_.empty() || scheduled_queue_.full())
         {
-            pthread_mutex_unlock(&mutex_);
+            unlock_mutex();
             return status_type::full;
         }
 
         index_type slot = 0U;
         if (!free_queue_.pop(slot))
         {
-            pthread_mutex_unlock(&mutex_);
+            unlock_mutex();
             return status_type::system_call_error;
         }
 
@@ -993,47 +1162,60 @@ private:
             target.repeating = false;
             target.occupied = false;
             free_queue_.push(slot);
-            pthread_mutex_unlock(&mutex_);
+            unlock_mutex();
             return queue_status;
         }
 
-        CASTLE_CONST int signal_result = pthread_cond_signal(&condition_);
-        pthread_mutex_unlock(&mutex_);
+        CASTLE_CONST bool signaled = signal_condition();
+        unlock_mutex();
 
-        return signal_result == 0
+        return signaled
                ? status_type::ok
                : status_type::system_call_error;
     }
 
+#if CASTLE_USING_PTHREAD
     static void* thread_entry(void* arg) CASTLE_NOEXCEPT
     {
+#if defined(__linux__)
+        detail::scoped_thread_stack_guard stack_guard{};
+#endif
         event_handler* handler = static_cast<event_handler*>(arg);
         handler->run_loop();
         return nullptr;
     }
+#elif CASTLE_USING_ZEPHYR
+    static void zephyr_thread_entry(void* arg1, void* arg2, void* arg3) CASTLE_NOEXCEPT
+    {
+        static_cast<void>(arg2);
+        static_cast<void>(arg3);
+        event_handler* handler = static_cast<event_handler*>(arg1);
+        handler->run_loop();
+    }
+#endif
 
     void run_loop() CASTLE_NOEXCEPT
     {
         while (true)
         {
-            if (pthread_mutex_lock(&mutex_) != 0)
+            if (!lock_mutex())
             {
                 return;
             }
 
             while (running_ && scheduled_queue_.empty())
             {
-                if (pthread_cond_wait(&condition_, &mutex_) != 0)
+                if (!wait_condition())
                 {
                     running_ = false;
-                    pthread_mutex_unlock(&mutex_);
+                    unlock_mutex();
                     return;
                 }
             }
 
             if (!running_)
             {
-                pthread_mutex_unlock(&mutex_);
+                unlock_mutex();
                 return;
             }
 
@@ -1043,24 +1225,14 @@ private:
             if (top.due.time_since_epoch().count() >
                 now_value.time_since_epoch().count())
             {
-                struct timespec timeout;
-                if (!to_timespec(top.due, timeout))
+                if (!wait_condition_until(top.due, now_value))
                 {
                     running_ = false;
-                    pthread_mutex_unlock(&mutex_);
-                    return;
-                }
-                CASTLE_CONST int wait_result =
-                    pthread_cond_timedwait(&condition_, &mutex_, &timeout);
-
-                if (wait_result != 0 && wait_result != ETIMEDOUT)
-                {
-                    running_ = false;
-                    pthread_mutex_unlock(&mutex_);
+                    unlock_mutex();
                     return;
                 }
 
-                pthread_mutex_unlock(&mutex_);
+                unlock_mutex();
                 continue;
             }
 
@@ -1068,19 +1240,19 @@ private:
             index_type slot = top.slot;
             event_slot& current = slots_[slot];
             task_type* task = &current.task;
-            pthread_mutex_unlock(&mutex_);
+            unlock_mutex();
 
             // Execute outside the mutex so callbacks can post additional work without deadlocking.
-            (*task)(); 
+            (*task)();
 
-            if (pthread_mutex_lock(&mutex_) != 0)
+            if (!lock_mutex())
             {
                 return;
             }
 
             if (!current.occupied)
             {
-                pthread_mutex_unlock(&mutex_);
+                unlock_mutex();
                 continue;
             }
 
@@ -1096,8 +1268,8 @@ private:
 
                 if (scheduled_queue_.push(next) == status_type::ok)
                 {
-                    pthread_cond_signal(&condition_);
-                    pthread_mutex_unlock(&mutex_);
+                    static_cast<void>(signal_condition());
+                    unlock_mutex();
                     continue;
                 }
             }
@@ -1111,19 +1283,30 @@ private:
             current.occupied = false;
             free_queue_.push(slot);
 
-            pthread_mutex_unlock(&mutex_);
+            unlock_mutex();
         }
     }
 
 private:
+#if CASTLE_USING_PTHREAD
     pthread_t thread_;
+#elif CASTLE_USING_ZEPHYR
+    struct k_thread thread_{};
+    k_tid_t thread_id_ = nullptr;
+    alignas(Z_KERNEL_STACK_OBJ_ALIGN) struct z_thread_stack_element stack_[K_KERNEL_STACK_LEN(StackSize)]{};
+#endif
 
     event_slot slots_[MaxEventCount];
     free_queue_type free_queue_;
     scheduled_queue_type scheduled_queue_;
 
+#if CASTLE_USING_PTHREAD
     CASTLE_MUTABLE pthread_mutex_t mutex_;
     pthread_cond_t condition_;
+#elif CASTLE_USING_ZEPHYR
+    CASTLE_MUTABLE struct k_mutex mutex_{};
+    struct k_condvar condition_{};
+#endif
 
     uint64_t sequence_counter_;
     bool running_;
@@ -1133,12 +1316,12 @@ private:
     bool condition_initialized_;
 };
 
-} 
-} 
+}
+}
 
 #else
 
-#error "castle::events::event_handler requires CASTLE_USING_PTHREAD."
+#error "castle::events::event_handler requires CASTLE_USING_PTHREAD or CASTLE_USING_ZEPHYR."
 
-#endif 
+#endif
 #endif 

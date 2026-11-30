@@ -12,7 +12,7 @@ int main()
     const char* path = "/tmp/castle_linux_file_sample.bin";
     (void)::unlink(path);
 
-    castle::io::file::basic_file file;
+    castle::io::file::linux_file file;
     const castle::io::file::file_config cfg(path, true, true, true, true);
     assert(castle::io::file::validate_config(cfg) == castle::status::ok);
     assert(file.open(cfg) == castle::status::ok);
