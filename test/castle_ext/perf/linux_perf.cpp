@@ -20,6 +20,8 @@
     #include <unistd.h>
     #if defined(__linux__)
         #include <sys/mman.h>
+        #include <sys/prctl.h>
+        #include <sys/resource.h>
         #include <sys/syscall.h>
     #endif
 #endif
@@ -254,6 +256,177 @@ TEST(LinuxPerfDetail, ProcFilesTaskStatAndResidentPagesHandleEdgeCases)
     EXPECT_EQ(::munmap(hole_bytes, ps), 0);
     EXPECT_EQ(::munmap(hole_bytes + (2U * ps), ps), 0);
 #endif
+}
+
+TEST(LinuxPerfDetail, HexParserStopsAtNonHexCharactersAndRejectsLeadingNonHex)
+{
+    castle::size_type pos = 0U;
+    uint64_t value = 0U;
+    EXPECT_TRUE(detail::perf_next_hex_u64(castle::dsa::string_view("1g"), pos, value));
+    EXPECT_EQ(value, 1U);
+    EXPECT_EQ(pos, 1U);
+
+    pos = 0U;
+    EXPECT_TRUE(detail::perf_next_hex_u64(castle::dsa::string_view("2G"), pos, value));
+    EXPECT_EQ(value, 2U);
+    EXPECT_EQ(pos, 1U);
+
+    pos = 0U;
+    EXPECT_TRUE(detail::perf_next_hex_u64(castle::dsa::string_view("3@"), pos, value));
+    EXPECT_EQ(value, 3U);
+    pos = 0U;
+    EXPECT_TRUE(detail::perf_next_hex_u64(castle::dsa::string_view("4`"), pos, value));
+    EXPECT_EQ(value, 4U);
+
+    pos = 0U;
+    EXPECT_FALSE(detail::perf_next_hex_u64(castle::dsa::string_view("g1"), pos, value));
+}
+
+TEST(LinuxPerfDetail, ReadSmallProcFileReturnsEmptyWhenReadFails)
+{
+    castle::dsa::array<char, 16U> buf{};
+    buf[0U] = 'x';
+    // A directory opens read-only but read() fails, so nothing is copied.
+    EXPECT_EQ(detail::read_small_proc_file("/proc", buf), 0U);
+    EXPECT_EQ(buf[0U], '\0');
+}
+
+#if defined(__linux__)
+
+TEST(LinuxPerfDetail, TaskStatKeepsParenthesisInsideThreadName)
+{
+    char original_name[16] = {};
+    ASSERT_EQ(::prctl(PR_GET_NAME, original_name, 0, 0, 0), 0);
+    ASSERT_EQ(::prctl(PR_SET_NAME, "perf(io", 0, 0, 0), 0);
+
+    const uint32_t self_tid = static_cast<uint32_t>(::syscall(SYS_gettid));
+    basic_thread_cpu_stat<16U> stat{};
+    const bool parsed = detail::parse_task_stat(self_tid, stat);
+    static_cast<void>(::prctl(PR_SET_NAME, original_name, 0, 0, 0));
+
+    ASSERT_TRUE(parsed);
+    EXPECT_EQ(stat.name.view(), castle::dsa::string_view("perf(io"));
+}
+
+TEST(LinuxPerfDetail, TaskIteratorStopsOnceVisitLimitIsReached)
+{
+    castle::size_type visits = 0U;
+    detail::for_each_linux_task_tid(1U, [&visits](uint32_t) noexcept -> bool
+    {
+        ++visits;
+        return true;
+    });
+    EXPECT_EQ(visits, 1U);
+}
+
+TEST(LinuxPerfDetail, ResidentBytesFallbackCountsOnlyTouchedPagesAroundHole)
+{
+    const long raw_ps = ::sysconf(_SC_PAGESIZE);
+    ASSERT_GT(raw_ps, 0);
+    const size_t ps = static_cast<size_t>(raw_ps);
+
+    // Layout: page0 touched, page1 mapped but untouched, page2 unmapped hole, page3 touched.
+    void* map = ::mmap(nullptr, 4U * ps, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    ASSERT_NE(map, MAP_FAILED);
+    unsigned char* bytes = static_cast<unsigned char*>(map);
+    bytes[0U] = 0x01U;
+    bytes[3U * ps] = 0x02U;
+    ASSERT_EQ(::munmap(bytes + (2U * ps), ps), 0);
+
+    const uint64_t resident = detail::query_resident_bytes(
+        reinterpret_cast<uintptr_t>(map),
+        static_cast<castle::size_type>(4U * ps));
+    EXPECT_EQ(resident, static_cast<uint64_t>(2U * ps));
+
+    EXPECT_EQ(::munmap(bytes, ps), 0);
+    EXPECT_EQ(::munmap(bytes + ps, ps), 0);
+    EXPECT_EQ(::munmap(bytes + (3U * ps), ps), 0);
+}
+
+TEST(LinuxPerfSampler, MainStackTotalFallsBackToVmaForZeroAndUnlimitedRlimits)
+{
+    struct rlimit original{};
+    ASSERT_EQ(::getrlimit(RLIMIT_STACK, &original), 0);
+
+    uintptr_t vma_lo = 0U;
+    uintptr_t vma_hi = 0U;
+    ASSERT_TRUE(detail::find_main_stack_vma(vma_lo, vma_hi));
+    const uint64_t vma_len = static_cast<uint64_t>(vma_hi - vma_lo);
+    const uint32_t process_pid = static_cast<uint32_t>(::getpid());
+
+    linux_sampler<64U, 8U, 16U> sampler;
+    const auto main_stack_total = [&sampler, process_pid]() -> uint64_t
+    {
+        basic_memory_summary<64U, 16U> mem{};
+        if (sampler.sample_memory(mem) != castle::status::ok)
+        {
+            return 0U;
+        }
+        for (castle::size_type i = 0U; i < mem.stacks.size(); ++i)
+        {
+            if (mem.stacks[i].thread_id == process_pid)
+            {
+                return mem.stacks[i].total_bytes;
+            }
+        }
+        return 0U;
+    };
+
+    struct rlimit zero_limit = original;
+    zero_limit.rlim_cur = 0U;
+    ASSERT_EQ(::setrlimit(RLIMIT_STACK, &zero_limit), 0);
+    const uint64_t zero_total = main_stack_total();
+    ASSERT_EQ(::setrlimit(RLIMIT_STACK, &original), 0);
+    EXPECT_EQ(zero_total, vma_len);
+
+    struct rlimit unlimited_limit = original;
+    unlimited_limit.rlim_cur = RLIM_INFINITY;
+    if (::setrlimit(RLIMIT_STACK, &unlimited_limit) != 0)
+    {
+        GTEST_SKIP() << "hard RLIMIT_STACK is finite; unlimited soft limit cannot be set";
+    }
+    const uint64_t unlimited_total = main_stack_total();
+    ASSERT_EQ(::setrlimit(RLIMIT_STACK, &original), 0);
+    EXPECT_EQ(unlimited_total, vma_len);
+}
+
+#endif
+
+TEST(LinuxPerfSampler, ThreadsWithoutPriorBaselineReportZeroWindowUnits)
+{
+    linux_sampler<12U, 8U, 16U> sampler;
+    basic_cpu_summary<12U, 8U, 16U> baseline{};
+    ASSERT_EQ(sampler.sample_cpu(baseline), castle::status::ok);
+
+    raw_thread_gate gate{};
+    pthread_t raw_thr{};
+    ASSERT_EQ(::pthread_create(&raw_thr, nullptr, &raw_sleeper_main, &gate), 0);
+    while (!gate.ready.load(castle::memory_order_acquire))
+    {
+        (void)::usleep(500U);
+    }
+
+    basic_cpu_summary<12U, 8U, 16U> after{};
+    const castle::status sampled = sampler.sample_cpu(after);
+    gate.stop.store(true, castle::memory_order_release);
+    (void)::pthread_join(raw_thr, nullptr);
+    ASSERT_EQ(sampled, castle::status::ok);
+
+    castle::size_type new_threads = 0U;
+    for (castle::size_type i = 0U; i < after.threads.size(); ++i)
+    {
+        bool known = false;
+        for (castle::size_type j = 0U; j < baseline.threads.size(); ++j)
+        {
+            known = known || (baseline.threads[j].thread_id == after.threads[i].thread_id);
+        }
+        if (!known)
+        {
+            ++new_threads;
+            EXPECT_EQ(after.threads[i].window_units, 0U);
+        }
+    }
+    EXPECT_GE(new_threads, 1U);
 }
 
 TEST(LinuxPerfSampler, SamplesCpuMemoryThreadsStacksAndResetsBaselines)

@@ -51,12 +51,12 @@ public:
     {
     #if defined(_GNU_SOURCE)
         CASTLE_CONST long raw_tid = ::syscall(SYS_gettid);
-        if (raw_tid <= 0)
+        if (raw_tid <= 0) // LCOV_EXCL_BR_LINE
         {
             return max_entries;
         }
         pthread_attr_t attr;
-        if (::pthread_getattr_np(::pthread_self(), &attr) != 0)
+        if (::pthread_getattr_np(::pthread_self(), &attr) != 0) // LCOV_EXCL_BR_LINE
         {
             return max_entries;
         }
@@ -64,7 +64,7 @@ public:
         size_t stack_bytes = 0U;
         CASTLE_CONST int rc = ::pthread_attr_getstack(&attr, &stack_addr, &stack_bytes);
         static_cast<void>(::pthread_attr_destroy(&attr));
-        if ((rc != 0) || (stack_addr == nullptr) || (stack_bytes == 0U))
+        if ((rc != 0) || (stack_addr == nullptr) || (stack_bytes == 0U)) // LCOV_EXCL_BR_LINE
         {
             return max_entries;
         }

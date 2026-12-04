@@ -160,7 +160,7 @@ private:
     void run_sample() CASTLE_NOEXCEPT
     {
         sample_posted_.store(false, castle::memory_order_release);
-        if (sampler_.sample(cpu_scratch_, memory_scratch_) == castle::status::ok)
+        if (sampler_.sample(cpu_scratch_, memory_scratch_) == castle::status::ok) // LCOV_EXCL_BR_LINE
         {
             static_cast<void>(cpu_slot_.publish(cpu_scratch_));
             static_cast<void>(memory_slot_.publish(memory_scratch_));

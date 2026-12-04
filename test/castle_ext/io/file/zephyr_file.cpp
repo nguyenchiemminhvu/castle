@@ -49,6 +49,56 @@ TEST(ZephyrFile, DisabledBuildReportsUnsupportedAndNotConfigured)
     EXPECT_EQ(file.close(), castle::status::not_configured);
 }
 
+TEST(ZephyrFile, DisabledBuildReportsSystemErrorForEveryOperation)
+{
+    zephyr_file file;
+
+    int err = 42;
+    EXPECT_EQ(file.open(file_config("/lfs/test.bin", true, true, true)), castle::status::unsupported);
+    EXPECT_EQ(file.open(file_config("/lfs/test.bin", true, true, true), &err), castle::status::unsupported);
+    EXPECT_EQ(err, 0);
+
+    err = 42;
+    EXPECT_EQ(file.close(&err), castle::status::not_configured);
+    EXPECT_EQ(err, 0);
+
+    castle::size_type count = 99U;
+    char byte = 'a';
+    int64_t pos = 0;
+    err = 42;
+    EXPECT_EQ(file.read_some(&byte, 1U, count, &err), castle::status::not_configured);
+    EXPECT_EQ(count, 0U);
+    EXPECT_EQ(err, 0);
+    err = 42;
+    EXPECT_EQ(file.read_exact(&byte, 1U, count, &err), castle::status::not_configured);
+    EXPECT_EQ(count, 0U);
+    EXPECT_EQ(err, 0);
+    err = 42;
+    EXPECT_EQ(file.write_some(&byte, 1U, count, &err), castle::status::not_configured);
+    EXPECT_EQ(count, 0U);
+    EXPECT_EQ(err, 0);
+    err = 42;
+    EXPECT_EQ(file.write_all(&byte, 1U, count, &err), castle::status::not_configured);
+    EXPECT_EQ(count, 0U);
+    EXPECT_EQ(err, 0);
+    err = 42;
+    EXPECT_EQ(file.seek(0, seek_origin::begin, pos, &err), castle::status::not_configured);
+    EXPECT_EQ(pos, -1);
+    EXPECT_EQ(err, 0);
+    err = 42;
+    EXPECT_EQ(file.tell(pos, &err), castle::status::not_configured);
+    EXPECT_EQ(err, 0);
+    err = 42;
+    EXPECT_EQ(file.size(pos, &err), castle::status::not_configured);
+    EXPECT_EQ(err, 0);
+    err = 42;
+    EXPECT_EQ(file.truncate(0, &err), castle::status::not_configured);
+    EXPECT_EQ(err, 0);
+    err = 42;
+    EXPECT_EQ(file.sync(&err), castle::status::not_configured);
+    EXPECT_EQ(err, 0);
+}
+
 #endif
 
 } // namespace

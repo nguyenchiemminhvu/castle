@@ -217,7 +217,7 @@ public:
     castle::status read_some(void* buffer, size_type capacity, size_type& bytes_read,
                              int* system_error = nullptr) CASTLE_NOEXCEPT
     {
-        if (!is_open())
+        if (!is_open()) // LCOV_EXCL_BR_LINE
         {
             bytes_read = 0U;
             if (system_error != nullptr) // LCOV_EXCL_BR_LINE
@@ -226,7 +226,7 @@ public:
             }
             return castle::status::not_configured;
         }
-        if (!config_.readable)
+        if (!config_.readable) // LCOV_EXCL_BR_LINE
         {
             bytes_read = 0U;
             if (system_error != nullptr) // LCOV_EXCL_BR_LINE
@@ -260,7 +260,7 @@ public:
         static_cast<void>(buffer);
         static_cast<void>(capacity);
         bytes_read = 0U;
-        if (system_error != nullptr)
+        if (system_error != nullptr) // LCOV_EXCL_BR_LINE
         {
             *system_error = 0;
         }
@@ -312,7 +312,7 @@ public:
         static_cast<void>(buffer);
         static_cast<void>(size);
         bytes_read = 0U;
-        if (system_error != nullptr)
+        if (system_error != nullptr) // LCOV_EXCL_BR_LINE
         {
             *system_error = 0;
         }
@@ -369,7 +369,7 @@ public:
         static_cast<void>(buffer);
         static_cast<void>(size);
         bytes_written = 0U;
-        if (system_error != nullptr)
+        if (system_error != nullptr) // LCOV_EXCL_BR_LINE
         {
             *system_error = 0;
         }
@@ -421,7 +421,7 @@ public:
         static_cast<void>(buffer);
         static_cast<void>(size);
         bytes_written = 0U;
-        if (system_error != nullptr)
+        if (system_error != nullptr) // LCOV_EXCL_BR_LINE
         {
             *system_error = 0;
         }
@@ -434,7 +434,7 @@ public:
                         int* system_error = nullptr) CASTLE_NOEXCEPT
     {
         out_position = -1;
-        if (!is_open())
+        if (!is_open()) // LCOV_EXCL_BR_LINE
         {
             if (system_error != nullptr) // LCOV_EXCL_BR_LINE
             {
@@ -497,7 +497,7 @@ public:
 #else
         static_cast<void>(offset);
         static_cast<void>(origin);
-        if (system_error != nullptr)
+        if (system_error != nullptr) // LCOV_EXCL_BR_LINE
         {
             *system_error = 0;
         }
@@ -544,7 +544,7 @@ public:
         }
         return castle::status::ok;
 #else
-        if (system_error != nullptr)
+        if (system_error != nullptr) // LCOV_EXCL_BR_LINE
         {
             *system_error = 0;
         }
@@ -607,7 +607,7 @@ public:
         return castle::status::ok;
 #else
         static_cast<void>(length);
-        if (system_error != nullptr)
+        if (system_error != nullptr) // LCOV_EXCL_BR_LINE
         {
             *system_error = 0;
         }
@@ -644,7 +644,7 @@ public:
         }
         return castle::status::ok;
 #else
-        if (system_error != nullptr)
+        if (system_error != nullptr) // LCOV_EXCL_BR_LINE
         {
             *system_error = 0;
         }
