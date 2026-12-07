@@ -535,6 +535,36 @@ TEST(NetSocket, WaitReadableReportsTimeoutReadinessAndClosedSocket)
     EXPECT_EQ(server.wait_readable(1000), castle::status::ok);
 }
 
+TEST(NetSocket, ValidatesMulticastAndReusePortOptions)
+{
+    tcp_socket tcp;
+    udp_socket udp;
+    ASSERT_EQ(tcp.open(), castle::status::ok);
+    ASSERT_EQ(udp.open(), castle::status::ok);
+
+    const endpoint group = endpoint::ipv4(239U, 255U, 255U, 250U, 0U);
+    EXPECT_EQ(tcp.join_multicast(group), castle::status::unsupported);
+    EXPECT_EQ(tcp.leave_multicast(group), castle::status::unsupported);
+    EXPECT_EQ(tcp.set_multicast_loopback(true), castle::status::unsupported);
+    EXPECT_EQ(tcp.set_multicast_ttl(1U), castle::status::unsupported);
+    EXPECT_EQ(tcp.set_multicast_interface(endpoint::loopback_ipv4(0U)), castle::status::unsupported);
+
+    EXPECT_EQ(udp.join_multicast(endpoint::loopback_ipv4(0U)), castle::status::invalid_argument);
+    EXPECT_EQ(udp.join_multicast(endpoint::any_ipv6(0U)), castle::status::invalid_argument);
+    EXPECT_EQ(udp.set_multicast_interface(endpoint::any_ipv6(0U)), castle::status::invalid_argument);
+    EXPECT_EQ(udp.set_multicast_loopback(true), castle::status::ok);
+    EXPECT_EQ(udp.set_multicast_ttl(1U), castle::status::ok);
+    EXPECT_EQ(udp.set_multicast_interface(endpoint::loopback_ipv4(0U)), castle::status::ok);
+
+    const castle::status reuse_st = udp.set_reuse_port(true);
+    EXPECT_TRUE(reuse_st == castle::status::ok || reuse_st == castle::status::unsupported);
+
+    if (castle::succeeded(udp.join_multicast(group, endpoint::loopback_ipv4(0U))))
+    {
+        EXPECT_EQ(udp.leave_multicast(group, endpoint::loopback_ipv4(0U)), castle::status::ok);
+    }
+}
+
 #else
 
 TEST(NetSocket, UnsupportedTargetReportsUnsupported)

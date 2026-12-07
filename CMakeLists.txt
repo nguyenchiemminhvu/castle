@@ -77,6 +77,12 @@ option(
     ON
 )
 
+option(
+    CASTLE_USING_BSD_SOCKET_BASED_SOMEIP_PROTOCOL
+    "Build the BSD-socket based SOME/IP protocol code"
+    ON
+)
+
 
 # ---------------------------------------------------------------------------
 # Samples

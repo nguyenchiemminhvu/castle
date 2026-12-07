@@ -301,6 +301,14 @@
     #endif
 #endif
 
+#if !defined(CASTLE_USING_BSD_SOCKET_BASED_SOMEIP_PROTOCOL)
+    #if CASTLE_USING_POSIX_APIS && CASTLE_USING_LINUX_BSD_SOCKET
+        #define CASTLE_USING_BSD_SOCKET_BASED_SOMEIP_PROTOCOL 1
+    #else
+        #define CASTLE_USING_BSD_SOCKET_BASED_SOMEIP_PROTOCOL 0
+    #endif
+#endif
+
 /// @def CASTLE_USING_TIMEX
 /// @brief Reports whether the <sys/time.h> header is available for time-related functions.
 #if !defined(CASTLE_USING_TIMEX)

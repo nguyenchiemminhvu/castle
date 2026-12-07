@@ -43,7 +43,7 @@ function(castle_disable_features target feature)
 endfunction()
 
 
-set(CASTLE_BSD_SOCKET_PROTOCOLS http dns mqtt coap)
+set(CASTLE_BSD_SOCKET_PROTOCOLS http dns mqtt coap someip)
 
 # Defines CASTLE_USING_BSD_SOCKET_BASED_<PROTOCOL>_PROTOCOL on the target as 1 or 0
 # according to the matching CASTLE_USING_BSD_SOCKET_BASED_<PROTOCOL>_PROTOCOL option.
@@ -81,7 +81,7 @@ function(castle_exclude_bsd_socket_sources sources_var)
         foreach(source IN LISTS sources)
             file(
                 STRINGS "${source}" socket_includes
-                REGEX "#include \"castle_ext/protocols/${protocol}/(client|server|broker|${protocol})\\.hpp\""
+                REGEX "#include \"castle_ext/protocols/${protocol}/(client|server|broker|runtime|${protocol})\\.hpp\""
             )
             if(NOT socket_includes)
                 list(APPEND kept_sources "${source}")

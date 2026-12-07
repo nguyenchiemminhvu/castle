@@ -161,6 +161,130 @@ public:
         return detail::set_reuse_address(native_handle(), enabled, system_error);
     }
 
+    /** @brief Enables/disables `SO_REUSEPORT` where supported, e.g. for shared multicast UDP ports. */
+    castle::status set_reuse_port(bool enabled = true, int* system_error = nullptr) CASTLE_NOEXCEPT
+    {
+        detail::clear_system_error(system_error);
+        if (!is_open()) // LCOV_EXCL_BR_LINE
+        {
+            return castle::status::not_configured;
+        }
+        return detail::set_reuse_port(native_handle(), enabled, system_error);
+    }
+
+    /** @brief Joins an IPv4 or IPv6 UDP multicast group on `local_interface`. */
+    castle::status join_multicast(
+        endpoint CASTLE_CONST& group,
+        endpoint CASTLE_CONST& local_interface,
+        int* system_error = nullptr) CASTLE_NOEXCEPT
+    {
+        detail::clear_system_error(system_error);
+        if (Protocol != socket_protocol::udp)
+        {
+            return castle::status::unsupported;
+        }
+        if (!is_open()) // LCOV_EXCL_BR_LINE
+        {
+            return castle::status::not_configured;
+        }
+        if (group.family() != family_ || local_interface.family() != family_)
+        {
+            return castle::status::invalid_argument;
+        }
+        return detail::set_multicast_membership(native_handle(), group, local_interface, true, system_error);
+    }
+
+    /** @brief Joins an IPv4 or IPv6 UDP multicast group on the wildcard interface. */
+    castle::status join_multicast(endpoint CASTLE_CONST& group, int* system_error = nullptr) CASTLE_NOEXCEPT
+    {
+        CASTLE_CONST endpoint any_iface = (family_ == address_family::ipv4)
+                                              ? endpoint::any_ipv4(0U)
+                                              : endpoint::any_ipv6(0U);
+        return join_multicast(group, any_iface, system_error);
+    }
+
+    /** @brief Leaves a previously joined IPv4 or IPv6 UDP multicast group on `local_interface`. */
+    castle::status leave_multicast(
+        endpoint CASTLE_CONST& group,
+        endpoint CASTLE_CONST& local_interface,
+        int* system_error = nullptr) CASTLE_NOEXCEPT
+    {
+        detail::clear_system_error(system_error);
+        if (Protocol != socket_protocol::udp)
+        {
+            return castle::status::unsupported;
+        }
+        if (!is_open()) // LCOV_EXCL_BR_LINE
+        {
+            return castle::status::not_configured;
+        }
+        if (group.family() != family_ || local_interface.family() != family_)
+        {
+            return castle::status::invalid_argument;
+        }
+        return detail::set_multicast_membership(native_handle(), group, local_interface, false, system_error);
+    }
+
+    /** @brief Leaves a previously joined IPv4 or IPv6 UDP multicast group on the wildcard interface. */
+    castle::status leave_multicast(endpoint CASTLE_CONST& group, int* system_error = nullptr) CASTLE_NOEXCEPT
+    {
+        CASTLE_CONST endpoint any_iface = (family_ == address_family::ipv4)
+                                              ? endpoint::any_ipv4(0U)
+                                              : endpoint::any_ipv6(0U);
+        return leave_multicast(group, any_iface, system_error);
+    }
+
+    /** @brief Enables/disables local loopback of outgoing UDP multicast datagrams. */
+    castle::status set_multicast_loopback(bool enabled = true, int* system_error = nullptr) CASTLE_NOEXCEPT
+    {
+        detail::clear_system_error(system_error);
+        if (Protocol != socket_protocol::udp)
+        {
+            return castle::status::unsupported;
+        }
+        if (!is_open()) // LCOV_EXCL_BR_LINE
+        {
+            return castle::status::not_configured;
+        }
+        return detail::set_multicast_loopback(native_handle(), family_, enabled, system_error);
+    }
+
+    /** @brief Sets the outgoing IPv4 TTL or IPv6 hop limit for UDP multicast datagrams. */
+    castle::status set_multicast_ttl(uint8_t ttl = 1U, int* system_error = nullptr) CASTLE_NOEXCEPT
+    {
+        detail::clear_system_error(system_error);
+        if (Protocol != socket_protocol::udp)
+        {
+            return castle::status::unsupported;
+        }
+        if (!is_open()) // LCOV_EXCL_BR_LINE
+        {
+            return castle::status::not_configured;
+        }
+        return detail::set_multicast_ttl(native_handle(), family_, ttl, system_error);
+    }
+
+    /** @brief Pins outgoing UDP multicast datagrams to `local_interface`. */
+    castle::status set_multicast_interface(
+        endpoint CASTLE_CONST& local_interface,
+        int* system_error = nullptr) CASTLE_NOEXCEPT
+    {
+        detail::clear_system_error(system_error);
+        if (Protocol != socket_protocol::udp)
+        {
+            return castle::status::unsupported;
+        }
+        if (!is_open()) // LCOV_EXCL_BR_LINE
+        {
+            return castle::status::not_configured;
+        }
+        if (local_interface.family() != family_)
+        {
+            return castle::status::invalid_argument;
+        }
+        return detail::set_multicast_interface(native_handle(), local_interface, system_error);
+    }
+
     /** @brief Enables/disables `SO_KEEPALIVE` for TCP connections. */
     castle::status set_keep_alive(bool enabled = true, int* system_error = nullptr) CASTLE_NOEXCEPT
     {

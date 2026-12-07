@@ -100,8 +100,11 @@ CASTLE_INLINE castle::status to_native_endpoint(endpoint CASTLE_CONST& value,
         length = static_cast<socklen_t>(sizeof(native_address));
         return castle::status::ok;
     }
+    // LCOV_EXCL_START
+    // Unreachable: an endpoint only ever holds an IPv4 or IPv6 family.
     length = 0;
     return castle::status::invalid_argument;
+    // LCOV_EXCL_STOP
 }
 
 CASTLE_INLINE castle::status from_native_endpoint(struct sockaddr_storage CASTLE_CONST& storage,
@@ -357,7 +360,7 @@ CASTLE_INLINE castle::status send_bytes(int fd,
         CASTLE_CONST castle::status converted = to_native_endpoint(*remote, address, length);
         if (!castle::succeeded(converted)) // LCOV_EXCL_BR_LINE
         {
-            return converted;
+            return converted; // LCOV_EXCL_LINE
         }
         result = ::sendto(fd, data, size, flags, reinterpret_cast<struct sockaddr*>(&address), length);
     }
@@ -447,6 +450,149 @@ CASTLE_INLINE castle::status set_reuse_address(int fd, bool enabled, int* system
     return set_integer_option(fd, SOL_SOCKET, SO_REUSEADDR, enabled, system_error);
 }
 
+CASTLE_INLINE castle::status set_reuse_port(int fd, bool enabled, int* system_error) CASTLE_NOEXCEPT
+{
+#if defined(SO_REUSEPORT)
+    return set_integer_option(fd, SOL_SOCKET, SO_REUSEPORT, enabled, system_error);
+#else
+    static_cast<void>(fd);
+    static_cast<void>(enabled);
+    return unsupported(system_error);
+#endif
+}
+
+CASTLE_INLINE castle::status set_multicast_membership(
+    int fd,
+    endpoint CASTLE_CONST& group,
+    endpoint CASTLE_CONST& local_interface,
+    bool join,
+    int* system_error) CASTLE_NOEXCEPT
+{
+    if (group.family() != local_interface.family())
+    {
+        return castle::status::invalid_argument;
+    }
+    if (group.family() == address_family::ipv4)
+    {
+        if ((group.address_bytes()[0] & 0xF0U) != 0xE0U)
+        {
+            return castle::status::invalid_argument;
+        }
+        struct ip_mreq request = {};
+        ::memcpy(&request.imr_multiaddr, group.address_bytes(), 4U);
+        ::memcpy(&request.imr_interface, local_interface.address_bytes(), 4U);
+        CASTLE_CONST int option = join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP;
+        if (::setsockopt(fd, IPPROTO_IP, option, &request,
+                         static_cast<socklen_t>(sizeof(request))) != 0)
+        {
+            return system_failure(system_error);
+        }
+        return castle::status::ok;
+    }
+    if (group.family() == address_family::ipv6) // LCOV_EXCL_BR_LINE
+    {
+        if (group.address_bytes()[0] != 0xFFU)
+        {
+            return castle::status::invalid_argument;
+        }
+        struct ipv6_mreq request = {};
+        ::memcpy(&request.ipv6mr_multiaddr, group.address_bytes(), 16U);
+        request.ipv6mr_interface = local_interface.scope_id();
+#if defined(IPV6_JOIN_GROUP) && defined(IPV6_LEAVE_GROUP)
+        CASTLE_CONST int option = join ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP;
+#else
+        CASTLE_CONST int option = join ? IPV6_ADD_MEMBERSHIP : IPV6_DROP_MEMBERSHIP;
+#endif
+        if (::setsockopt(fd, IPPROTO_IPV6, option, &request,
+                         static_cast<socklen_t>(sizeof(request))) != 0)
+        {
+            return system_failure(system_error);
+        }
+        return castle::status::ok;
+    }
+    // LCOV_EXCL_START
+    // Unreachable: the family check above has already admitted only IPv4 and IPv6 groups.
+    return castle::status::invalid_argument;
+    // LCOV_EXCL_STOP
+}
+
+CASTLE_INLINE castle::status set_multicast_loopback(
+    int fd,
+    address_family family,
+    bool enabled,
+    int* system_error) CASTLE_NOEXCEPT
+{
+    if (family == address_family::ipv4)
+    {
+        return set_integer_option(fd, IPPROTO_IP, IP_MULTICAST_LOOP, enabled, system_error);
+    }
+    if (family == address_family::ipv6)
+    {
+        return set_integer_option(fd, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, enabled, system_error);
+    }
+    return castle::status::invalid_argument;
+}
+
+CASTLE_INLINE castle::status set_multicast_ttl(
+    int fd,
+    address_family family,
+    uint8_t ttl,
+    int* system_error) CASTLE_NOEXCEPT
+{
+    CASTLE_CONST int value = static_cast<int>(ttl);
+    if (family == address_family::ipv4)
+    {
+        if (::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &value,
+                         static_cast<socklen_t>(sizeof(value))) != 0)
+        {
+            return system_failure(system_error);
+        }
+        return castle::status::ok;
+    }
+    if (family == address_family::ipv6)
+    {
+        if (::setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &value,
+                         static_cast<socklen_t>(sizeof(value))) != 0)
+        {
+            return system_failure(system_error);
+        }
+        return castle::status::ok;
+    }
+    return castle::status::invalid_argument;
+}
+
+CASTLE_INLINE castle::status set_multicast_interface(
+    int fd,
+    endpoint CASTLE_CONST& local_interface,
+    int* system_error) CASTLE_NOEXCEPT
+{
+    if (local_interface.family() == address_family::ipv4)
+    {
+        struct in_addr addr = {};
+        ::memcpy(&addr, local_interface.address_bytes(), 4U);
+        if (::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &addr,
+                         static_cast<socklen_t>(sizeof(addr))) != 0)
+        {
+            return system_failure(system_error);
+        }
+        return castle::status::ok;
+    }
+    if (local_interface.family() == address_family::ipv6) // LCOV_EXCL_BR_LINE
+    {
+        CASTLE_CONST unsigned int index = local_interface.scope_id();
+        if (::setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_IF, &index,
+                         static_cast<socklen_t>(sizeof(index))) != 0)
+        {
+            return system_failure(system_error);
+        }
+        return castle::status::ok;
+    }
+    // LCOV_EXCL_START
+    // Unreachable: the family check above has already admitted only IPv4 and IPv6 interfaces.
+    return castle::status::invalid_argument;
+    // LCOV_EXCL_STOP
+}
+
 CASTLE_INLINE castle::status set_keep_alive(int fd, bool enabled, int* system_error) CASTLE_NOEXCEPT
 {
     return set_integer_option(fd, SOL_SOCKET, SO_KEEPALIVE, enabled, system_error);
@@ -534,6 +680,35 @@ CASTLE_INLINE castle::status wait_socket_readable(int, int, int* system_error) C
 }
 
 CASTLE_INLINE castle::status set_reuse_address(int, bool, int* system_error) CASTLE_NOEXCEPT
+{
+    return unsupported(system_error);
+}
+
+CASTLE_INLINE castle::status set_reuse_port(int, bool, int* system_error) CASTLE_NOEXCEPT
+{
+    return unsupported(system_error);
+}
+
+CASTLE_INLINE castle::status set_multicast_membership(
+    int, endpoint CASTLE_CONST&, endpoint CASTLE_CONST&, bool, int* system_error) CASTLE_NOEXCEPT
+{
+    return unsupported(system_error);
+}
+
+CASTLE_INLINE castle::status set_multicast_loopback(
+    int, address_family, bool, int* system_error) CASTLE_NOEXCEPT
+{
+    return unsupported(system_error);
+}
+
+CASTLE_INLINE castle::status set_multicast_ttl(
+    int, address_family, uint8_t, int* system_error) CASTLE_NOEXCEPT
+{
+    return unsupported(system_error);
+}
+
+CASTLE_INLINE castle::status set_multicast_interface(
+    int, endpoint CASTLE_CONST&, int* system_error) CASTLE_NOEXCEPT
 {
     return unsupported(system_error);
 }
