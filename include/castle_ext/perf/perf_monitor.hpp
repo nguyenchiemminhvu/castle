@@ -45,14 +45,14 @@ namespace perf
  * @tparam NameCapacity Maximum thread-name characters stored per entry.
  * @tparam MaxReaders Concurrent wait-free readers supported per `data_slot`.
  * @tparam EventQueueCapacity Event-slot capacity of the internal `event_handler`.
- * @tparam StackSize Worker stack size in bytes on RTOS targets.
+ * @tparam StackSize Worker stack size in bytes (`0` defers to `event_handler::default_stack_size()`).
  */
 template <castle::size_type MaxThreads = default_max_threads,
           castle::size_type MaxCores = default_max_cores,
           castle::size_type NameCapacity = default_thread_name_capacity,
           castle::size_type MaxReaders = 2U,
           castle::size_type EventQueueCapacity = 4U,
-          castle::size_type StackSize = CASTLE_EVENT_HANDLER_STACK_SIZE>
+          castle::size_type StackSize = castle::events::use_default_stack_size>
 class basic_perf_monitor CASTLE_FINAL
 {
     static_assert(MaxThreads > 0U, "basic_perf_monitor requires MaxThreads > 0");
@@ -71,6 +71,11 @@ public:
 
     basic_perf_monitor() CASTLE_NOEXCEPT CASTLE_DEFAULT;
 
+    /** @brief Constructs the monitor with an explicit worker stack size override (POSIX). */
+    explicit basic_perf_monitor(castle::size_type stack_bytes) CASTLE_NOEXCEPT
+        : worker_(stack_bytes)
+    {
+    }
     basic_perf_monitor(CASTLE_CONST basic_perf_monitor&) CASTLE_DELETE;
     basic_perf_monitor& operator=(CASTLE_CONST basic_perf_monitor&) CASTLE_DELETE;
     basic_perf_monitor(basic_perf_monitor&&) CASTLE_DELETE;

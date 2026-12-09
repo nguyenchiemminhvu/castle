@@ -54,6 +54,7 @@
 #if CASTLE_USING_PTHREAD || CASTLE_USING_ZEPHYR
 
 #include <errno.h>
+#include "castle/events/detail/thread_stack_config.hpp"
 #if CASTLE_USING_PTHREAD
 #include <pthread.h>
 #if defined(__linux__)
@@ -63,9 +64,6 @@
 #include <zephyr/kernel.h>
 #endif
 
-#if !defined(CASTLE_EVENT_HANDLER_STACK_SIZE)
-    #define CASTLE_EVENT_HANDLER_STACK_SIZE 4096U
-#endif
 #if !defined(CASTLE_EVENT_HANDLER_PRIORITY)
     #define CASTLE_EVENT_HANDLER_PRIORITY 7
 #endif
@@ -80,21 +78,24 @@ namespace events
  * @tparam MaxEventCount Maximum number of events that may be pending or executing.
  * @tparam StorageSize Inline storage size reserved for each bound callback.
  * @tparam StorageAlignment Alignment of the inline callback storage.
- * @tparam StackSize Worker stack size in bytes on RTOS targets (Zephyr).
+ * @tparam StackSize Worker stack size in bytes (`use_default_stack_size` / `0` defers to `default_stack_size()`).
  * @note Immediate, delayed, and repeated events all consume from the same fixed slot pool.
  */
 template <
     size_type MaxEventCount,
     size_type StorageSize = castle::inplace_storage_reserved,
     size_type StorageAlignment = castle::inplace_alignment_default,
-    size_type StackSize = CASTLE_EVENT_HANDLER_STACK_SIZE>
+    size_type StackSize = use_default_stack_size>
 class event_handler
 {
     static_assert(MaxEventCount > 0U,
                   "event_handler MaxEventCount must be greater than zero");
-    static_assert(StackSize > 0U,
-                  "event_handler StackSize must be greater than zero");
-
+#if CASTLE_USING_ZEPHYR
+    static CASTLE_CONSTEXPR size_type stack_storage_bytes_ =
+        (StackSize != 0U) ? StackSize : detail::default_event_handler_template_stack_size;
+    static_assert(stack_storage_bytes_ > 0U,
+                  "event_handler stack capacity must be greater than zero on Zephyr");
+#endif
 public:
     /**
      * @brief Status type returned by posting and shutdown operations.
@@ -256,16 +257,50 @@ private:
     };
 
 public:
-    
-    
-    
+
     /**
-     * @brief Starts the worker thread and prepares every event slot.
+     * @brief Sets the default worker stack size (in bytes) for `event_handler` instances (POSIX and Zephyr).
+     * @param stack_bytes Stack size in bytes.
+     */
+    static void set_default_stack_size(size_type stack_bytes) CASTLE_NOEXCEPT
+    {
+        detail::thread_stack_config::set_event_handler_default(stack_bytes);
+    }
+
+    /**
+     * @brief Returns the current default worker stack size (in bytes) for `event_handler`.
+     */
+    CASTLE_NODISCARD static size_type default_stack_size() CASTLE_NOEXCEPT
+    {
+        return detail::thread_stack_config::event_handler_default();
+    }
+
+    /**
+     * @brief Starts the worker thread using `StackSize` (or `default_stack_size()` when `use_default_stack_size`).
      * @note If initialization fails, `initialized()` returns `false` and posting reports `status_type::not_configured`.
      */
     event_handler() CASTLE_NOEXCEPT
+        : event_handler(StackSize)
+    {
+    }
+
+    /**
+     * @brief Starts the worker thread with an explicit stack size override (POSIX and Zephyr) and prepares every event slot.
+     * @param stack_bytes Requested worker stack size in bytes (`0` falls back to `StackSize` / `default_stack_size()`).
+     */
+    explicit event_handler(size_type stack_bytes) CASTLE_NOEXCEPT
         : thread_()
         , sequence_counter_(0U)
+#if CASTLE_USING_PTHREAD
+        , stack_size_(detail::resolve_pthread_stack_size(
+              (stack_bytes != 0U) ? stack_bytes : StackSize,
+              default_stack_size()))
+#else
+        , stack_size_(detail::resolve_zephyr_stack_size(
+              (stack_bytes != 0U) ? stack_bytes : StackSize,
+              default_stack_size(),
+              stack_storage_bytes_))
+#endif
         , running_(false)
         , initialized_(false)
         , thread_created_(false)
@@ -292,7 +327,6 @@ public:
         initialized_ = true;
         thread_created_ = true;
     }
-
     /**
      * @brief Copy construction is disabled because the handler owns a worker thread and slot storage.
      */
@@ -345,6 +379,14 @@ public:
     static CASTLE_CONSTEXPR size_type callback_storage_alignment() CASTLE_NOEXCEPT
     {
         return StorageAlignment;
+    }
+
+    /**
+     * @brief Returns the configured worker stack size in bytes (`0` when using OS default on POSIX).
+     */
+    CASTLE_NODISCARD size_type stack_size() CASTLE_CONST CASTLE_NOEXCEPT
+    {
+        return stack_size_;
     }
 
     /**
@@ -972,11 +1014,11 @@ private:
     bool start_thread() CASTLE_NOEXCEPT
     {
 #if CASTLE_USING_PTHREAD
-        return pthread_create(&thread_, nullptr, &event_handler::thread_entry, this) == 0;
+        return detail::create_pthread(thread_, stack_size_, &event_handler::thread_entry, this);
 #elif CASTLE_USING_ZEPHYR
         thread_id_ = k_thread_create(&thread_,
                                      stack_,
-                                     StackSize,
+                                     stack_size_,
                                      &event_handler::zephyr_thread_entry,
                                      this,
                                      nullptr,
@@ -1293,7 +1335,7 @@ private:
 #elif CASTLE_USING_ZEPHYR
     struct k_thread thread_{};
     k_tid_t thread_id_ = nullptr;
-    alignas(Z_KERNEL_STACK_OBJ_ALIGN) struct z_thread_stack_element stack_[K_KERNEL_STACK_LEN(StackSize)]{};
+    alignas(Z_KERNEL_STACK_OBJ_ALIGN) struct z_thread_stack_element stack_[K_KERNEL_STACK_LEN(stack_storage_bytes_)]{};
 #endif
 
     event_slot slots_[MaxEventCount];
@@ -1309,12 +1351,22 @@ private:
 #endif
 
     uint64_t sequence_counter_;
+    size_type stack_size_;
     bool running_;
     bool initialized_;
     bool thread_created_;
     bool mutex_initialized_;
     bool condition_initialized_;
 };
+
+/**
+ * @brief Convenience alias specifying capacity and worker stack size while keeping default callback storage.
+ */
+template <size_type MaxEventCount, size_type StackSize = use_default_stack_size>
+using sized_event_handler = event_handler<MaxEventCount,
+                                          castle::inplace_storage_reserved,
+                                          castle::inplace_alignment_default,
+                                          StackSize>;
 
 }
 }

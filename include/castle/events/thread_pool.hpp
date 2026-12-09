@@ -47,6 +47,7 @@
 
 #if CASTLE_USING_PTHREAD || CASTLE_USING_ZEPHYR
 
+#include "castle/events/detail/thread_stack_config.hpp"
 #if CASTLE_USING_PTHREAD
 #include <pthread.h>
 #if defined(__linux__)
@@ -54,10 +55,6 @@
 #endif
 #elif CASTLE_USING_ZEPHYR
 #include <zephyr/kernel.h>
-#endif
-
-#if !defined(CASTLE_THREAD_POOL_STACK_SIZE)
-    #define CASTLE_THREAD_POOL_STACK_SIZE 4096U
 #endif
 #if !defined(CASTLE_THREAD_POOL_PRIORITY)
     #define CASTLE_THREAD_POOL_PRIORITY 8
@@ -75,31 +72,71 @@ namespace events
  * @tparam PendingTaskCount Number of task slots available for submitted work.
  * @tparam StorageSize Inline storage reserved for each submitted callable.
  * @tparam StorageAlignment Alignment of each task slot's inline storage.
- * @tparam StackSize Worker stack size in bytes on RTOS targets (Zephyr).
+ * @tparam StackSize Worker stack size in bytes (`use_default_stack_size` / `0` defers to `default_stack_size()`).
  */
 template <size_type ThreadCount
         , size_type PendingTaskCount
         , size_type StorageSize = castle::inplace_storage_reserved
         , size_type StorageAlignment = castle::inplace_alignment_default
-        , size_type StackSize = CASTLE_THREAD_POOL_STACK_SIZE>
+        , size_type StackSize = use_default_stack_size>
 class thread_pool
 {
     static_assert(ThreadCount > 0U, "thread_pool thread count must be non-zero");
     static_assert(PendingTaskCount > 0U, "thread_pool task count must be non-zero");
-    static_assert(StackSize > 0U, "thread_pool stack size must be non-zero");
+#if CASTLE_USING_ZEPHYR
+    static CASTLE_CONSTEXPR size_type stack_storage_bytes_ =
+        (StackSize != 0U) ? StackSize : detail::default_thread_pool_template_stack_size;
+    static_assert(stack_storage_bytes_ > 0U, "thread_pool stack size must be non-zero on Zephyr");
+#endif
 public:
     /** @brief Type of task stored by the pool. */
     using task_type = castle::callbacks::function<void(), StorageSize, StorageAlignment>;
 
     /**
-     * @brief Construct the pool and start worker threads immediately.
+     * @brief Sets the default worker stack size (in bytes) for `thread_pool` instances (POSIX and Zephyr).
+     * @param stack_bytes Stack size in bytes.
+     */
+    static void set_default_stack_size(size_type stack_bytes) CASTLE_NOEXCEPT
+    {
+        detail::thread_stack_config::set_thread_pool_default(stack_bytes);
+    }
+
+    /**
+     * @brief Returns the current default worker stack size (in bytes) for `thread_pool`.
+     */
+    CASTLE_NODISCARD static size_type default_stack_size() CASTLE_NOEXCEPT
+    {
+        return detail::thread_stack_config::thread_pool_default();
+    }
+
+    /**
+     * @brief Construct the pool and start worker threads immediately using `StackSize` (or `default_stack_size()`).
      *
      * @note Construction is best-effort because the type is noexcept. If mutex,
      * condition variable, or thread creation fails, the object remains valid
      * but may report running() == false and reject submissions.
      */
     thread_pool() CASTLE_NOEXCEPT
-        : created_thread_count_(0U)
+        : thread_pool(StackSize)
+    {
+    }
+
+    /**
+     * @brief Construct the pool with an explicit worker stack size override (POSIX and Zephyr).
+     * @param stack_bytes Requested worker stack size in bytes (`0` falls back to `StackSize` / `default_stack_size()`).
+     */
+    explicit thread_pool(size_type stack_bytes) CASTLE_NOEXCEPT
+#if CASTLE_USING_PTHREAD
+        : stack_size_(detail::resolve_pthread_stack_size(
+              (stack_bytes != 0U) ? stack_bytes : StackSize,
+              default_stack_size()))
+#else
+        : stack_size_(detail::resolve_zephyr_stack_size(
+              (stack_bytes != 0U) ? stack_bytes : StackSize,
+              default_stack_size(),
+              stack_storage_bytes_))
+#endif
+        , created_thread_count_(0U)
         , running_(false)
         , stop_requested_(false)
         , mutex_initialized_(false)
@@ -133,7 +170,6 @@ public:
 
         running_ = true;
     }
-
     /** @brief Copy and move are disabled because worker threads keep the pool address. */
     thread_pool(CASTLE_CONST thread_pool&) CASTLE_DELETE;
     thread_pool& operator=(CASTLE_CONST thread_pool&) CASTLE_DELETE;
@@ -354,6 +390,14 @@ public:
         return PendingTaskCount;
     }
 
+
+    /**
+     * @brief Returns the configured worker stack size in bytes (`0` when using OS default on POSIX).
+     */
+    CASTLE_NODISCARD size_type stack_size() CASTLE_CONST CASTLE_NOEXCEPT
+    {
+        return stack_size_;
+    }
     /**
      * @brief Assigns numbered OS-visible names (`<prefix>0`, `<prefix>1`, ...) to worker threads.
      * @param prefix Null-terminated name prefix.
@@ -441,11 +485,11 @@ private:
     bool start_worker(size_type index) CASTLE_NOEXCEPT
     {
 #if CASTLE_USING_PTHREAD
-        return pthread_create(&threads_[index], nullptr, &thread_pool::worker_entry, this) == 0;
+        return detail::create_pthread(threads_[index], stack_size_, &thread_pool::worker_entry, this);
 #elif CASTLE_USING_ZEPHYR
         return k_thread_create(&threads_[index],
                                stacks_[index],
-                               StackSize,
+                               stack_size_,
                                &thread_pool::zephyr_worker_entry,
                                this,
                                nullptr,
@@ -621,7 +665,7 @@ private:
     pthread_t threads_[ThreadCount];
 #elif CASTLE_USING_ZEPHYR
     struct k_thread threads_[ThreadCount]{};
-    alignas(Z_KERNEL_STACK_OBJ_ALIGN) struct z_thread_stack_element stacks_[ThreadCount][K_KERNEL_STACK_LEN(StackSize)]{};
+    alignas(Z_KERNEL_STACK_OBJ_ALIGN) struct z_thread_stack_element stacks_[ThreadCount][K_KERNEL_STACK_LEN(stack_storage_bytes_)]{};
 #endif
     task_type tasks_[PendingTaskCount];
     castle::dsa::ring_buffer<index_type, PendingTaskCount> pending_queue_;
@@ -633,6 +677,7 @@ private:
     CASTLE_MUTABLE struct k_mutex queue_mutex_{};
     struct k_condvar queue_condition_{};
 #endif
+    size_type stack_size_;
     thread_count_type created_thread_count_;
 
     bool running_;
@@ -640,6 +685,18 @@ private:
     bool mutex_initialized_;
     bool condition_initialized_;
 };
+
+/**
+ * @brief Convenience alias specifying thread count, task capacity, and worker stack size.
+ */
+template <size_type ThreadCount,
+          size_type PendingTaskCount,
+          size_type StackSize = use_default_stack_size>
+using sized_thread_pool = thread_pool<ThreadCount,
+                                      PendingTaskCount,
+                                      castle::inplace_storage_reserved,
+                                      castle::inplace_alignment_default,
+                                      StackSize>;
 
 } // namespace events
 } // namespace castle

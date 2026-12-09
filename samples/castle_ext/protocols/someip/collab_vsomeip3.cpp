@@ -1,11 +1,3 @@
-#if defined(__has_include)
-    #if __has_include(<vsomeip/vsomeip.hpp>)
-        #define ENABLE_VSOMEIP_TEST 1
-    #else
-        #define ENABLE_VSOMEIP_TEST 0
-    #endif
-#endif
-
 #if ENABLE_VSOMEIP_TEST
 #include <vsomeip/vsomeip.hpp>
 #include "castle_ext/protocols/someip/runtime.hpp"
