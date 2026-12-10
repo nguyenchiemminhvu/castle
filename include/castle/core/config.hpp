@@ -155,7 +155,11 @@
 /// @brief Reports whether POSIX APIs appear to be available on the target.
 #if !defined(CASTLE_USING_POSIX_APIS)
     #if CASTLE_USING_ZEPHYR
-        #define CASTLE_USING_POSIX_APIS 0
+        #if defined(CONFIG_ARCH_POSIX) && (defined(CONFIG_EXTERNAL_LIBC) || defined(CONFIG_NATIVE_LIBC))
+            #define CASTLE_USING_POSIX_APIS 1
+        #else
+            #define CASTLE_USING_POSIX_APIS 0
+        #endif
     #elif defined(__has_include)
         #if __has_include(<unistd.h>)
             #include <unistd.h>
@@ -173,7 +177,7 @@
 #endif // !defined(CASTLE_USING_POSIX_APIS)
 
 // Zephyr's fcntl.h provides only F_GETFL/F_SETFL; descriptor flags are unsupported.
-#if CASTLE_USING_POSIX_APIS && defined(__linux__)
+#if CASTLE_USING_POSIX_APIS && defined(__linux__) && (!CASTLE_USING_ZEPHYR || defined(CONFIG_EXTERNAL_LIBC) || defined(CONFIG_NATIVE_LIBC))
     #define CASTLE_FD_CONTROL_HAS_DESCRIPTOR_FLAGS 1
 #else
     #define CASTLE_FD_CONTROL_HAS_DESCRIPTOR_FLAGS 0
@@ -255,7 +259,7 @@
     #endif
 #endif
 
-#if CASTLE_USING_POSIX_APIS
+#if CASTLE_USING_POSIX_APIS && !CASTLE_USING_ZEPHYR
     #if !defined(CASTLE_USING_LINUX_BSD_SOCKET)
         #if defined(__has_include)
             #if __has_include(<sys/socket.h>)
@@ -267,6 +271,8 @@
             #define CASTLE_USING_LINUX_BSD_SOCKET 0
         #endif
     #endif
+#elif !defined(CASTLE_USING_LINUX_BSD_SOCKET)
+    #define CASTLE_USING_LINUX_BSD_SOCKET 0
 #endif
 
 #if !defined(CASTLE_USING_BSD_SOCKET_BASED_HTTP_PROTOCOL)

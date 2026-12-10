@@ -178,17 +178,17 @@ public:
      */
     static CASTLE_INLINE timespec realtime_ns() CASTLE_NOEXCEPT
     {
-    #if CASTLE_USING_POSIX_APIS
-        timespec ts{};
-        int result = clock_gettime(CLOCK_REALTIME, &ts);
-        // The backend must surface a valid POSIX realtime timestamp for Castle clocks to function.
-        CASTLE_ASSERT(result == 0, CASTLE_ERROR_GENERIC("clock_gettime(CLOCK_REALTIME) failed")); // LCOV_EXCL_BR_LINE
-        return ts;
-    #elif CASTLE_USING_ZEPHYR
+    #if CASTLE_USING_ZEPHYR
         timespec ts{};
         CASTLE_CONST uint64_t ns = k_ticks_to_ns_floor64(static_cast<uint64_t>(k_uptime_ticks()));
         ts.tv_sec = static_cast<time_t>(ns / 1000000000ULL);
         ts.tv_nsec = static_cast<long>(ns % 1000000000ULL);
+        return ts;
+    #elif CASTLE_USING_POSIX_APIS
+        timespec ts{};
+        int result = clock_gettime(CLOCK_REALTIME, &ts);
+        // The backend must surface a valid POSIX realtime timestamp for Castle clocks to function.
+        CASTLE_ASSERT(result == 0, CASTLE_ERROR_GENERIC("clock_gettime(CLOCK_REALTIME) failed")); // LCOV_EXCL_BR_LINE
         return ts;
     #else
         CASTLE_ASSERT_FAIL(CASTLE_ERROR_GENERIC("no system clock read backend is configured"));
@@ -204,17 +204,17 @@ public:
      */
     static CASTLE_INLINE timespec monotonic_ns() CASTLE_NOEXCEPT
     {
-    #if CASTLE_USING_POSIX_APIS
-        timespec ts{};
-        int result = clock_gettime(CLOCK_MONOTONIC, &ts);
-        // The backend must surface a valid POSIX monotonic timestamp for Castle clocks to function.
-        CASTLE_ASSERT(result == 0, CASTLE_ERROR_GENERIC("clock_gettime(CLOCK_MONOTONIC) failed")); // LCOV_EXCL_BR_LINE
-        return ts;
-    #elif CASTLE_USING_ZEPHYR
+    #if CASTLE_USING_ZEPHYR
         timespec ts{};
         CASTLE_CONST uint64_t ns = k_ticks_to_ns_floor64(static_cast<uint64_t>(k_uptime_ticks()));
         ts.tv_sec = static_cast<time_t>(ns / 1000000000ULL);
         ts.tv_nsec = static_cast<long>(ns % 1000000000ULL);
+        return ts;
+    #elif CASTLE_USING_POSIX_APIS
+        timespec ts{};
+        int result = clock_gettime(CLOCK_MONOTONIC, &ts);
+        // The backend must surface a valid POSIX monotonic timestamp for Castle clocks to function.
+        CASTLE_ASSERT(result == 0, CASTLE_ERROR_GENERIC("clock_gettime(CLOCK_MONOTONIC) failed")); // LCOV_EXCL_BR_LINE
         return ts;
     #else
         CASTLE_ASSERT_FAIL(CASTLE_ERROR_GENERIC("no steady clock read backend is configured"));

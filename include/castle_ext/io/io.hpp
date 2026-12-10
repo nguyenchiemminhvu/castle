@@ -20,6 +20,7 @@
 #include "castle_ext/io/file/file.hpp"
 #include "castle_ext/io/gpio/gpio.hpp"
 #include "castle_ext/io/uart/uart.hpp"
+#include "castle_ext/io/pty/pty.hpp"
 #include "castle_ext/io/spi/spi.hpp"
 #include "castle_ext/io/i2c/i2c.hpp"
 #include "castle_ext/io/rpmsg/rpmsg.hpp"

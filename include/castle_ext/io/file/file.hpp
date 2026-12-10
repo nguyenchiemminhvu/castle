@@ -16,7 +16,7 @@
 #include "castle/core/config.hpp"
 #include "castle_ext/io/file/types.hpp"
 
-#if CASTLE_USING_ZEPHYR
+#if CASTLE_USING_ZEPHYR && (!CASTLE_USING_POSIX_APIS || defined(CONFIG_FILE_SYSTEM))
     #include "castle_ext/io/file/zephyr_file.hpp"
 #else
     #include "castle_ext/io/file/linux_file.hpp"
@@ -29,7 +29,7 @@ namespace io
 namespace file
 {
 
-#if CASTLE_USING_ZEPHYR
+#if CASTLE_USING_ZEPHYR && (!CASTLE_USING_POSIX_APIS || defined(CONFIG_FILE_SYSTEM))
 static CASTLE_CONSTEXPR bool file_available = zephyr_file_available;
 using basic_file = zephyr_file;
 #else

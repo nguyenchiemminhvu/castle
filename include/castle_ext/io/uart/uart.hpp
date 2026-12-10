@@ -18,7 +18,11 @@
 
 #if CASTLE_USING_ZEPHYR
     #include "castle_ext/io/uart/zephyr_uart.hpp"
+#endif
 
+#if CASTLE_USING_POSIX_APIS
+    #include "castle_ext/io/uart/linux_uart.hpp"
+#elif CASTLE_USING_ZEPHYR
 namespace castle
 {
 namespace io
